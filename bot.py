@@ -774,9 +774,28 @@ async def on_text_or_forward(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
         return
 
-    # Verify bot is member and admin of channel with post permission
+    # 1. Fetch chat info to verify the target exists and is an actual channel
     try:
-        member = await context.bot.get_chat_member(chat_id=target, user_id=context.bot.id)
+        chat_obj = await context.bot.get_chat(target)
+    except Exception as exc:
+        logger.warning("get_chat failed for target %s: %s", target, exc)
+        await msg.reply_text(
+            t("onboarding_verify_invalid", lang),
+            parse_mode=ParseMode.MARKDOWN_V2,
+        )
+        return
+
+    # Check if the target is actually a channel (not a private user, bot, or regular group)
+    if getattr(chat_obj, "type", None) != "channel":
+        await msg.reply_text(
+            t("onboarding_verify_not_a_channel", lang),
+            parse_mode=ParseMode.MARKDOWN_V2,
+        )
+        return
+
+    # 2. Verify bot is member and admin of the channel with post permission
+    try:
+        member = await context.bot.get_chat_member(chat_id=chat_obj.id, user_id=context.bot.id)
     except Exception as exc:
         logger.warning("get_chat_member failed for target %s: %s", target, exc)
         await msg.reply_text(
@@ -797,14 +816,8 @@ async def on_text_or_forward(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
         return
 
-    try:
-        chat_obj = await context.bot.get_chat(target)
-        channel_title = chat_obj.title or (f"@{chat_obj.username}" if chat_obj.username else str(chat_obj.id))
-        canonical_channel_id = str(chat_obj.id)
-    except Exception:
-        channel_title = str(target)
-        canonical_channel_id = str(target)
-
+    channel_title = chat_obj.title or (f"@{chat_obj.username}" if chat_obj.username else str(chat_obj.id))
+    canonical_channel_id = str(chat_obj.id)
     db.set_user_config_channel(chat_id, canonical_channel_id, channel_title)
 
     await msg.reply_text(

@@ -13,8 +13,20 @@ STRINGS: dict[str, dict[str, str]] = {
     # Language Selection & Onboarding
     # -------------------------------------------------------------
     "lang_picker_prompt": {
-        "fa": "🌐 *لطفاً زبان مورد نظر خود را انتخاب کنید:*\n\n_Please select your language:_",
-        "en": "🌐 *Please select your language:*\n\n_لطفاً زبان مورد نظر خود را انتخاب کنید:_",
+        "fa": (
+            "🌐 *Please select your language / لطفاً زبان خود را انتخاب کنید*\n\n"
+            "🇬🇧 Choose *English* or 🇮🇷 *فارسی* below to continue\\.\n"
+            "This choice will be remembered for your account\\.\n\n"
+            "برای ادامه یکی از زبان‌های زیر را انتخاب کنید\\.\n"
+            "این انتخاب برای حساب شما ذخیره خواهد شد\\."
+        ),
+        "en": (
+            "🌐 *Please select your language / لطفاً زبان خود را انتخاب کنید*\n\n"
+            "🇬🇧 Choose *English* or 🇮🇷 *فارسی* below to continue\\.\n"
+            "This choice will be remembered for your account\\.\n\n"
+            "برای ادامه یکی از زبان‌های زیر را انتخاب کنید\\.\n"
+            "این انتخاب برای حساب شما ذخیره خواهد شد\\."
+        ),
     },
     "btn_lang_fa": {
         "fa": "🇮🇷 فارسی",
@@ -473,6 +485,10 @@ STRINGS: dict[str, dict[str, str]] = {
     "onboarding_verify_invalid": {
         "fa": "❌ کانال را نشناختم\\. نام کانال مثل `@channel`، شناسه عددی، یا یک پست فورواردشده از کانال را بفرستید\\.",
         "en": "❌ That is not a channel I can use\\. Send `@channel`, a numeric id, or forward a post from the channel\\.",
+    },
+    "onboarding_verify_not_a_channel": {
+        "fa": "❌ شناسه ارسالی مربوط به یک کانال نیست \\(ربات یا حساب شخصی است\\)\\. لطفاً آدرس یا لینک یک *کانال تلگرام* را بفرستید\\.",
+        "en": "❌ That is not a channel \\(it is a bot or user account\\)\\. Please send the link or username of a *Telegram channel*\\.",
     },
     "onboarding_gate_alert": {
         "fa": "اول ربات را به کانال اضافه کنید و ادمین کنید. بعد از تأیید، تنظیمات باز می‌شود.",
