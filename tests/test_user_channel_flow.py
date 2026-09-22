@@ -253,6 +253,7 @@ def test_on_text_or_forward_admin_verification():
         chat_obj.id = -10099887766
         chat_obj.title = "Verified Channel"
         chat_obj.username = "my_discount_channel"
+        chat_obj.type = "channel"
         context.bot.get_chat = AsyncMock(return_value=chat_obj)
 
         # Execute handler
@@ -268,4 +269,43 @@ def test_on_text_or_forward_admin_verification():
         assert update.effective_message.reply_text.call_count == 2
 
     asyncio.run(_test())
+
+
+def test_on_text_or_forward_rejects_bot_or_user():
+    async def _test():
+        chat_id = 778899
+        db.ensure_user_config(chat_id)
+
+        update = MagicMock()
+        update.effective_chat.id = chat_id
+        update.effective_message.text = "@some_other_bot"
+        update.effective_message.forward_origin = None
+        update.effective_message.forward_from_chat = None
+        update.effective_message.reply_text = AsyncMock()
+
+        context = MagicMock()
+        context.bot.id = 999
+        context.bot.username = "test_bot"
+
+        # Return a private chat (bot or user)
+        chat_obj = MagicMock()
+        chat_obj.id = 123456
+        chat_obj.type = "private"
+        context.bot.get_chat = AsyncMock(return_value=chat_obj)
+
+        await bot.on_text_or_forward(update, context)
+
+        # Should not advance step
+        cfg = db.get_user_config(chat_id)
+        assert cfg["onboarding_step"] == "channel"
+        assert cfg["channel_id"] is None
+
+        # Should reply with error explaining it's not a channel
+        assert update.effective_message.reply_text.call_count == 1
+        args, _ = update.effective_message.reply_text.call_args
+        from locales import t
+        assert args[0] == t("onboarding_verify_not_a_channel", "fa")
+
+    asyncio.run(_test())
+
 
