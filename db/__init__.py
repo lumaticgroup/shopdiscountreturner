@@ -46,6 +46,18 @@ from .sqlite_backend import (
     upsert_dynamic_store,
     upsert_products,
     user_for_chat,
+    ensure_user_config,
+    get_user_config,
+    list_finalized_configs,
+    list_user_channel_candidates,
+    record_user_channel_post,
+    set_user_config_categories,
+    set_user_config_channel,
+    set_user_config_finalized,
+    set_user_config_interval,
+    set_user_config_sites,
+    set_user_last_delivered,
+    set_user_onboarding_step,
 )
 
 __all__ = [
@@ -105,5 +117,18 @@ __all__ = [
     "upsert_dynamic_store",
     "delete_dynamic_store",
     "set_dynamic_store_enabled",
+    # per-user channel config
+    "ensure_user_config",
+    "get_user_config",
+    "list_finalized_configs",
+    "list_user_channel_candidates",
+    "record_user_channel_post",
+    "set_user_config_categories",
+    "set_user_config_channel",
+    "set_user_config_finalized",
+    "set_user_config_interval",
+    "set_user_config_sites",
+    "set_user_last_delivered",
+    "set_user_onboarding_step",
 ]
 

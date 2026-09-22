@@ -149,3 +149,36 @@ CREATE TABLE IF NOT EXISTS dynamic_stores (
     created_by INTEGER REFERENCES users(id),
     updated_at TEXT NOT NULL
 );
+
+-- One row per Telegram user. Configuration stays closed (onboarding_step
+-- 'channel') until this bot is verified as an admin of their channel.
+CREATE TABLE IF NOT EXISTS user_configs (
+    chat_id INTEGER PRIMARY KEY,
+    channel_id TEXT,
+    channel_title TEXT,
+    sites_json TEXT NOT NULL DEFAULT '[]',
+    categories_json TEXT NOT NULL DEFAULT '[]',
+    interval_minutes INTEGER NOT NULL DEFAULT 60
+        CHECK (interval_minutes IN (15, 30, 60, 120)),
+    onboarding_step TEXT NOT NULL DEFAULT 'channel'
+        CHECK (onboarding_step IN ('channel', 'config', 'done')),
+    finalized INTEGER NOT NULL DEFAULT 0
+        CHECK (finalized IN (0, 1)),
+    last_delivered_at TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+-- Per-user dedup ledger so each channel is posted independently.
+CREATE TABLE IF NOT EXISTS user_channel_posts (
+    chat_id INTEGER NOT NULL REFERENCES user_configs(chat_id) ON DELETE CASCADE,
+    storefront TEXT NOT NULL,
+    product_id TEXT NOT NULL,
+    posted_at TEXT NOT NULL,
+    discount_pct INTEGER NOT NULL,
+    price REAL,
+    message_id INTEGER,
+    PRIMARY KEY (chat_id, storefront, product_id)
+);
+CREATE INDEX IF NOT EXISTS idx_user_channel_posts_chat
+    ON user_channel_posts(chat_id);

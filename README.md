@@ -2,8 +2,9 @@
 
 Telegram bot that scrapes **every discounted product** across Trendyol's
 Turkey (TL) and UAE (AED) storefronts, Shein, and custom dynamic stores,
-categorises them, and serves them back through an interactive inline-button UI.
-A daily digest fires at 9am server time, and an auto-publishing firehose posts deals to a Telegram channel.
+and delivers them directly to users' own Telegram channels according to their custom configuration.
+
+Users select their language, connect their Telegram channel by adding the bot as administrator with posting permissions, and configure their preferred storefronts, categories, and delivery intervals (15, 30, 60, or 120 minutes).
 
 Storage is SQLite. The `db/` package is a facade — ready to swap for Turso (libsql) without touching the bot.
 
@@ -59,29 +60,27 @@ python bot.py
 
 ## In Telegram
 
-### User Commands
+### User Commands & Flow
 
-| Command | What it does |
-|---|---|
-| `/start` | Interactive welcome menu & deal browser |
-| `/storefront` | Pick active storefront (Trendyol/Shein × Turkey/UAE) |
-| `/categories` | Tap through the category tree; paginated results |
-| `/top` | Top 20 biggest discounts today |
-| `/outlet` | Outlet / clearance items only |
-| `/search <term>` | Match name or brand |
-| `/discounts` | Force a fresh scrape now (rate-limited) |
-| `/subscribe` / `/unsubscribe` | Daily 9am digest |
+1. **/start**: First-touch entry. If no language has been chosen, prompts with language selector (`🇮🇷 فارسی` / `🇬🇧 English`). Once chosen, enters channel connection onboarding.
+2. **Channel Onboarding Gate**: User adds the bot to their channel as an **admin with message posting permissions** and sends the channel username (e.g. `@mychannel`), numeric ID, or forwards a post from the channel.
+3. **Delivery Configuration**:
+   - **Sites**: Multi-select toggle of covered storefronts (Trendyol Turkey/UAE, Shein, and custom stores).
+   - **Categories**: Multi-select toggle of categories of interest (or all categories if none selected).
+   - **Interval**: Delivery frequency (every 15, 30, 60, or 120 minutes).
+   - **Finalize / Edit**: Saves per-user configuration in SQLite; can be edited at any time.
+4. **/language** (or `/lang`): Switch interface language at any time.
 
 ### Admin Commands
 
 | Command | What it does |
 |---|---|
-| `/admin` | Interactive admin panel (Store management, scrapers reload, channel publishing) |
+| `/admin` | Interactive admin panel (Store management, scrapers reload, samples) |
 | `/addstore <json>` | Add or update a dynamic store scraper directly in chat |
 | `/delstore <code>` | Delete a dynamic store scraper |
 | `/sample_store` | Show copy-pasteable JSON configuration templates for API and Header scrapers |
-| `/publish` | Flush pending deals (≥35%) to the configured Telegram channel |
 | `/admin_login <pwd>` | Authenticate as admin via chat password |
+| `/admin_logout` | Demote session back to customer mode |
 
 ## Dynamic Store Configuration
 

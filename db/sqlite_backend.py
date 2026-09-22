@@ -2,6 +2,7 @@
 SQLite backend. Public functions match the facade in db/__init__.py so a
 swap to Turso (libsql) later is drop-in — only this file changes.
 """
+import json
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -654,3 +655,276 @@ def counts_by_storefront() -> dict:
                  FROM products GROUP BY storefront"""
         ).fetchall()
         return {r["storefront"]: dict(r) for r in rows}
+
+
+# ---------- Per-user channel configuration ----------
+
+_ALLOWED_INTERVALS = (15, 30, 60, 120)
+_ONBOARDING_STEPS = ("channel", "config", "done")
+
+
+def _loads_json_list(raw) -> list:
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return []
+    return data if isinstance(data, list) else []
+
+
+def _parse_str_list(raw) -> list[str]:
+    out: list[str] = []
+    seen = set()
+    for item in _loads_json_list(raw):
+        if not isinstance(item, str) or not item or item in seen:
+            continue
+        seen.add(item)
+        out.append(item)
+    return out
+
+
+def _parse_id_list(raw) -> list[int]:
+    out: list[int] = []
+    seen = set()
+    for item in _loads_json_list(raw):
+        try:
+            value = int(item)
+        except (TypeError, ValueError):
+            continue
+        if value in seen:
+            continue
+        seen.add(value)
+        out.append(value)
+    return out
+
+
+def _user_config_from_row(row) -> dict:
+    d = dict(row)
+    d["sites"] = _parse_str_list(d.get("sites_json"))
+    d["categories"] = _parse_id_list(d.get("categories_json"))
+    d["finalized"] = bool(d.get("finalized"))
+    return d
+
+
+def get_user_config(chat_id: int) -> Optional[dict]:
+    with _conn() as c:
+        row = c.execute(
+            "SELECT * FROM user_configs WHERE chat_id = ?", (chat_id,)
+        ).fetchone()
+        return _user_config_from_row(row) if row else None
+
+
+def ensure_user_config(chat_id: int) -> dict:
+    """Insert the channel-gate row if this chat has none yet."""
+    now = datetime.now(timezone.utc).isoformat()
+    with _conn() as c:
+        c.execute(
+            """INSERT INTO user_configs (chat_id, created_at, updated_at)
+               VALUES (?, ?, ?)
+               ON CONFLICT(chat_id) DO NOTHING""",
+            (chat_id, now, now),
+        )
+    cfg = get_user_config(chat_id)
+    if cfg is None:
+        raise RuntimeError(f"user config missing for chat_id={chat_id}")
+    return cfg
+
+
+def set_user_config_channel(
+    chat_id: int, channel_id: str, channel_title: Optional[str]
+) -> None:
+    """Record a verified channel and open the config step."""
+    now = datetime.now(timezone.utc).isoformat()
+    with _conn() as c:
+        c.execute(
+            """UPDATE user_configs
+                  SET channel_id = ?, channel_title = ?,
+                      onboarding_step = 'config', updated_at = ?
+                WHERE chat_id = ?""",
+            (str(channel_id), channel_title, now, chat_id),
+        )
+
+
+def set_user_config_sites(chat_id: int, sites: list) -> None:
+    now = datetime.now(timezone.utc).isoformat()
+    clean = _parse_str_list(json.dumps(list(sites)))
+    with _conn() as c:
+        c.execute(
+            """UPDATE user_configs
+                  SET sites_json = ?, updated_at = ?
+                WHERE chat_id = ?""",
+            (json.dumps(clean), now, chat_id),
+        )
+
+
+def set_user_config_categories(chat_id: int, categories: list) -> None:
+    now = datetime.now(timezone.utc).isoformat()
+    clean = _parse_id_list(json.dumps(list(categories)))
+    with _conn() as c:
+        c.execute(
+            """UPDATE user_configs
+                  SET categories_json = ?, updated_at = ?
+                WHERE chat_id = ?""",
+            (json.dumps(clean), now, chat_id),
+        )
+
+
+def set_user_config_interval(chat_id: int, interval_minutes: int) -> None:
+    interval_minutes = int(interval_minutes)
+    if interval_minutes not in _ALLOWED_INTERVALS:
+        raise ValueError(f"invalid interval: {interval_minutes}")
+    now = datetime.now(timezone.utc).isoformat()
+    with _conn() as c:
+        c.execute(
+            """UPDATE user_configs
+                  SET interval_minutes = ?, updated_at = ?
+                WHERE chat_id = ?""",
+            (interval_minutes, now, chat_id),
+        )
+
+
+def set_user_config_finalized(chat_id: int, finalized: bool) -> None:
+    """Finalized configs move to step 'done'; editing returns to 'config'."""
+    now = datetime.now(timezone.utc).isoformat()
+    step = "done" if finalized else "config"
+    with _conn() as c:
+        c.execute(
+            """UPDATE user_configs
+                  SET finalized = ?, onboarding_step = ?, updated_at = ?
+                WHERE chat_id = ?""",
+            (1 if finalized else 0, step, now, chat_id),
+        )
+
+
+def set_user_onboarding_step(chat_id: int, step: str) -> None:
+    if step not in _ONBOARDING_STEPS:
+        raise ValueError(f"invalid onboarding step: {step!r}")
+    now = datetime.now(timezone.utc).isoformat()
+    with _conn() as c:
+        c.execute(
+            """UPDATE user_configs
+                  SET onboarding_step = ?, updated_at = ?
+                WHERE chat_id = ?""",
+            (step, now, chat_id),
+        )
+
+
+def set_user_last_delivered(chat_id: int, when_iso: str) -> None:
+    now = datetime.now(timezone.utc).isoformat()
+    with _conn() as c:
+        c.execute(
+            """UPDATE user_configs
+                  SET last_delivered_at = ?, updated_at = ?
+                WHERE chat_id = ?""",
+            (when_iso, now, chat_id),
+        )
+
+
+def list_finalized_configs() -> list[dict]:
+    with _conn() as c:
+        rows = c.execute(
+            """SELECT * FROM user_configs
+                WHERE finalized = 1
+                  AND channel_id IS NOT NULL
+                  AND channel_id != ''
+                ORDER BY chat_id"""
+        ).fetchall()
+        return [_user_config_from_row(r) for r in rows]
+
+
+def _expand_category_ids(category_ids: list) -> list[int]:
+    """Selected category ids plus every descendant."""
+    seeds: list[int] = []
+    seen = set()
+    for item in category_ids or []:
+        try:
+            value = int(item)
+        except (TypeError, ValueError):
+            continue
+        if value in seen:
+            continue
+        seen.add(value)
+        seeds.append(value)
+    if not seeds:
+        return []
+    frontier = list(seeds)
+    with _conn() as c:
+        while frontier:
+            ph = ",".join("?" * len(frontier))
+            rows = c.execute(
+                f"SELECT id FROM categories WHERE parent_id IN ({ph})",
+                frontier,
+            ).fetchall()
+            frontier = [r["id"] for r in rows if r["id"] not in seen]
+            seen.update(frontier)
+    return list(seen)
+
+
+def list_user_channel_candidates(
+    chat_id: int,
+    sites: list,
+    category_ids: list,
+    min_discount_pct: int,
+) -> list[dict]:
+    """
+    Deals for one user's channel. Empty categories means every category of
+    the chosen sites. A product is skipped when this user was already posted
+    the same or a deeper discount.
+    """
+    clean_sites = [s for s in (sites or []) if isinstance(s, str) and s]
+    if not clean_sites:
+        return []
+
+    expanded = _expand_category_ids(category_ids) if category_ids else []
+    site_ph = ",".join("?" * len(clean_sites))
+    cat_sql = ""
+    params: list = [chat_id]
+    params.extend(clean_sites)
+    if expanded:
+        cat_sql = " AND p.category_id IN (" + ",".join("?" * len(expanded)) + ")"
+        params.extend(expanded)
+    params.append(min_discount_pct)
+
+    sql = f"""SELECT p.storefront, p.product_id, p.name, p.brand, p.url,
+                     p.image_url, p.price, p.original_price, p.discount_pct,
+                     p.currency, p.is_outlet,
+                     cat.breadcrumb AS category_breadcrumb
+                FROM products p
+                LEFT JOIN categories cat ON cat.id = p.category_id
+                LEFT JOIN user_channel_posts ucp
+                       ON ucp.chat_id = ?
+                      AND ucp.storefront = p.storefront
+                      AND ucp.product_id = p.product_id
+               WHERE p.storefront IN ({site_ph})
+                 {cat_sql}
+                 AND p.discount_pct >= ?
+                 AND (ucp.product_id IS NULL OR p.discount_pct > ucp.discount_pct)
+               ORDER BY p.discount_pct DESC"""
+    with _conn() as c:
+        rows = c.execute(sql, params).fetchall()
+        return [dict(r) for r in rows]
+
+
+def record_user_channel_post(
+    chat_id: int,
+    storefront: str,
+    product_id: str,
+    discount_pct: int,
+    price: Optional[float],
+    message_id: Optional[int],
+) -> None:
+    now = datetime.now(timezone.utc).isoformat()
+    with _conn() as c:
+        c.execute(
+            """INSERT INTO user_channel_posts
+                   (chat_id, storefront, product_id, posted_at,
+                    discount_pct, price, message_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(chat_id, storefront, product_id) DO UPDATE SET
+                   posted_at = excluded.posted_at,
+                   discount_pct = excluded.discount_pct,
+                   price = excluded.price,
+                   message_id = excluded.message_id""",
+            (chat_id, storefront, product_id, now, discount_pct, price, message_id),
+        )

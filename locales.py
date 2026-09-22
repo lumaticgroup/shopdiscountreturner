@@ -435,6 +435,162 @@ STRINGS: dict[str, dict[str, str]] = {
         "en": "🗑 Store *{code}* deleted from dynamic stores\\.",
     },
 
+    # -------------------------------------------------------------
+    # Per-user channel onboarding and delivery config
+    # -------------------------------------------------------------
+    "onboarding_channel_prompt": {
+        "fa": (
+            "📢 *اتصال کانال*\n\n"
+            "ربات @{bot} را به کانال خود اضافه کنید و آن را *ادمین* کنید، با اجازه ارسال پیام\\.\n\n"
+            "سپس یکی از این موارد را بفرستید:\n"
+            "• نام کانال، مثل `@mychannel`\n"
+            "• شناسه عددی کانال، مثل `-1001234567890`\n"
+            "• یا یک پست از همان کانال را به اینجا فوروارد کنید\\.\n\n"
+            "تا وقتی ادمین بودن ربات تأیید نشود، وارد تنظیمات نمی‌شوید\\."
+        ),
+        "en": (
+            "📢 *Connect your channel*\n\n"
+            "Add @{bot} to your channel and make it an *admin* with permission to post messages\\.\n\n"
+            "Then send one of the following:\n"
+            "• the channel username, like `@mychannel`\n"
+            "• the numeric channel id, like `-1001234567890`\n"
+            "• or forward any post from that channel here\\.\n\n"
+            "Configuration stays closed until the bot is confirmed as an admin\\."
+        ),
+    },
+    "onboarding_verify_ok": {
+        "fa": "✅ کانال *{channel}* تأیید شد\\. حالا تنظیمات ارسال را انتخاب کنید\\.",
+        "en": "✅ Channel *{channel}* is connected\\. You can configure delivery now\\.",
+    },
+    "onboarding_verify_not_admin": {
+        "fa": "❌ ربات هنوز ادمین این کانال نیست، یا اجازه ارسال پیام ندارد\\. آن را ادمین کنید و دوباره بفرستید\\.",
+        "en": "❌ The bot is not an admin of that channel, or it cannot post messages\\. Make it an admin and send the channel again\\.",
+    },
+    "onboarding_verify_failed": {
+        "fa": "❌ تأیید کانال ناموفق بود\\. لطفاً کمی بعد دوباره تلاش کنید\\.",
+        "en": "❌ Could not verify that channel\\. Please try again in a moment\\.",
+    },
+    "onboarding_verify_invalid": {
+        "fa": "❌ کانال را نشناختم\\. نام کانال مثل `@channel`، شناسه عددی، یا یک پست فورواردشده از کانال را بفرستید\\.",
+        "en": "❌ That is not a channel I can use\\. Send `@channel`, a numeric id, or forward a post from the channel\\.",
+    },
+    "onboarding_gate_alert": {
+        "fa": "اول ربات را به کانال اضافه کنید و ادمین کنید. بعد از تأیید، تنظیمات باز می‌شود.",
+        "en": "Add the bot to your channel and make it an admin first. Configuration opens after that is verified.",
+    },
+    "config_menu_body": {
+        "fa": (
+            "⚙️ *تنظیمات ارسال*\n\n"
+            "کانال: *{channel}*\n"
+            "فروشگاه‌ها: *{sites}*\n"
+            "دسته‌ها: *{categories}*\n"
+            "بازه ارسال: *هر {interval} دقیقه*\n\n"
+            "فروشگاه‌ها، دسته‌ها و بازه را انتخاب کنید\\. با نهایی‌کردن، همین تنظیم برای کانال شما ذخیره می‌شود\\."
+        ),
+        "en": (
+            "⚙️ *Delivery settings*\n\n"
+            "Channel: *{channel}*\n"
+            "Sites: *{sites}*\n"
+            "Categories: *{categories}*\n"
+            "Interval: *every {interval} min*\n\n"
+            "Pick sites, categories, and how often deals are posted\\. Finalize to save this configuration\\."
+        ),
+    },
+    "btn_config_sites": {
+        "fa": "🏬 فروشگاه‌ها",
+        "en": "🏬 Sites",
+    },
+    "btn_config_cats": {
+        "fa": "📁 دسته‌ها",
+        "en": "📁 Categories",
+    },
+    "btn_config_interval": {
+        "fa": "⏱ بازه ارسال",
+        "en": "⏱ Interval",
+    },
+    "btn_config_finalize": {
+        "fa": "✅ نهایی‌کردن",
+        "en": "✅ Finalize",
+    },
+    "btn_config_edit": {
+        "fa": "✏️ ویرایش تنظیمات",
+        "en": "✏️ Edit configuration",
+    },
+    "btn_config_channel": {
+        "fa": "📢 تغییر کانال",
+        "en": "📢 Change channel",
+    },
+    "btn_config_back": {
+        "fa": "↩ بازگشت",
+        "en": "↩ Back",
+    },
+    "btn_interval_15": {
+        "fa": "۱۵ دقیقه",
+        "en": "15 min",
+    },
+    "btn_interval_30": {
+        "fa": "۳۰ دقیقه",
+        "en": "30 min",
+    },
+    "btn_interval_60": {
+        "fa": "۶۰ دقیقه",
+        "en": "60 min",
+    },
+    "btn_interval_120": {
+        "fa": "۲ ساعت",
+        "en": "2 hours",
+    },
+    "cfg_sites_prompt": {
+        "fa": "🏬 *فروشگاه‌ها*\n\nفروشگاه‌هایی که می‌خواهید تخفیف‌شان به کانال بیاید را انتخاب کنید\\.",
+        "en": "🏬 *Sites*\n\nSelect the stores whose deals should be posted to your channel\\.",
+    },
+    "cfg_cats_prompt": {
+        "fa": "📁 *دسته‌ها*\n\nدسته‌های مورد علاقه را انتخاب کنید\\. اگر هیچ‌کدام را نزنید، همه دسته‌های فروشگاه‌های انتخاب‌شده ارسال می‌شود\\.",
+        "en": "📁 *Categories*\n\nSelect categories you care about\\. If you select none, every category from your chosen sites is included\\.",
+    },
+    "cfg_cats_need_sites": {
+        "fa": "ابتدا حداقل یک فروشگاه را انتخاب کنید.",
+        "en": "Select at least one site first.",
+    },
+    "cfg_cats_empty": {
+        "fa": "برای فروشگاه‌های انتخاب‌شده هنوز دسته‌ای ثبت نشده\\. می‌توانید بدون دسته ادامه دهید؛ همه تخفیف‌های آن فروشگاه‌ها ارسال می‌شود\\.",
+        "en": "No categories have been scraped for the selected sites yet\\. You can continue without picking any; every deal from those sites will be sent\\.",
+    },
+    "cfg_interval_prompt": {
+        "fa": "⏱ *بازه ارسال*\n\nهر چند دقیقه تخفیف‌های جدید به کانال فرستاده شود؟",
+        "en": "⏱ *Delivery interval*\n\nHow often should new deals be posted to your channel?",
+    },
+    "cfg_finalize_need_site": {
+        "fa": "برای نهایی کردن، حداقل یک فروشگاه انتخاب کنید.",
+        "en": "Select at least one site before finalizing.",
+    },
+    "cfg_finalized_summary": {
+        "fa": (
+            "✅ *تنظیمات ذخیره شد*\n\n"
+            "کانال: *{channel}*\n"
+            "فروشگاه‌ها: *{sites}*\n"
+            "دسته‌ها: *{categories}*\n"
+            "بازه: *هر {interval} دقیقه*\n\n"
+            "تخفیف‌های مطابق این تنظیم به کانال شما ارسال می‌شود\\. هر وقت خواستید می‌توانید ویرایش کنید\\."
+        ),
+        "en": (
+            "✅ *Configuration saved*\n\n"
+            "Channel: *{channel}*\n"
+            "Sites: *{sites}*\n"
+            "Categories: *{categories}*\n"
+            "Interval: *every {interval} min*\n\n"
+            "Matching deals are posted to your channel on this schedule\\. You can edit the configuration whenever you want\\."
+        ),
+    },
+    "cfg_all_categories": {
+        "fa": "همه دسته‌ها",
+        "en": "all categories",
+    },
+    "cfg_none_selected": {
+        "fa": "انتخاب نشده",
+        "en": "none selected",
+    },
+
 }
 
 
