@@ -6,6 +6,7 @@ trials, and manual payment approvals.
 
 from __future__ import annotations
 
+import hmac
 import os
 from pathlib import Path
 from typing import Optional
@@ -57,7 +58,7 @@ def verify_admin_auth(
         return True
 
     provided = x_admin_password or password
-    if provided != configured_pw:
+    if not provided or not hmac.compare_digest(str(provided), str(configured_pw)):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or missing admin credentials",
@@ -70,6 +71,9 @@ class GrantSubscriptionRequest(BaseModel):
 
 
 @app.get("/", response_class=HTMLResponse)
+@app.get("/admin", response_class=HTMLResponse)
+@app.get("/admin.html", response_class=HTMLResponse)
+@app.get("/templates/admin.html", response_class=HTMLResponse)
 def index() -> HTMLResponse:
     """Serve the single-page admin dashboard UI."""
     if not ADMIN_HTML_PATH.exists():
@@ -134,7 +138,7 @@ def reset_user_trial(
 if __name__ == "__main__":
     import uvicorn
 
-    port = int(os.environ.get("ADMIN_PORT", "8000"))
+    port = int(os.environ.get("ADMIN_PORT", "8001"))
     host = os.environ.get("ADMIN_HOST", "0.0.0.0")
     print(f"Starting Shop Discount Returner Admin Web Panel at http://{host}:{port}")
     uvicorn.run("web_admin:app", host=host, port=port, reload=True)

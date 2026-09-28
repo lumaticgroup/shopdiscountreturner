@@ -16,7 +16,7 @@ SCHEMA_PATH = Path(__file__).parent / "schema.sql"
 
 @contextmanager
 def _conn():
-    c = sqlite3.connect(config.DB_PATH)
+    c = sqlite3.connect(config.DB_PATH, timeout=30.0)
     c.row_factory = sqlite3.Row
     c.execute("PRAGMA foreign_keys = ON")
     try:
@@ -57,6 +57,7 @@ def _migrate_subscription_columns() -> None:
 
 def init_db() -> None:
     with _conn() as c:
+        c.execute("PRAGMA journal_mode = WAL")
         c.executescript(SCHEMA_PATH.read_text())
     _migrate_legacy_storefronts()
     _migrate_language_column()

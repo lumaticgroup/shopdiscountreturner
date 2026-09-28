@@ -523,6 +523,9 @@
         </div>
       </div>
       <div class="header-controls">
+        <button class="btn btn-glass" onclick="setAdminPasswordPrompt()" id="btn-auth" title="Admin Password">
+          <span id="t-auth">🔑 رمز عبور</span>
+        </button>
         <button class="btn btn-glass" onclick="toggleLanguage()" id="btn-lang">
           <span>🇬🇧 English</span>
         </button>
@@ -664,6 +667,10 @@
         confirmResetTrial: 'آیا از ریست سهمیه ۳ روز رایگان اطمینان دارید؟',
         actionSuccess: 'عملیات با موفقیت انجام شد.',
         actionFailed: 'خطا در انجام عملیات: ',
+        authBtn: '🔑 رمز عبور',
+        promptAdminPassword: 'لطفاً رمز عبور ادمین را وارد کنید:',
+        passwordSaved: 'رمز عبور ذخیره شد.',
+        unauthorizedErr: 'احراز هویت ادمین نامعتبر است. لطفاً رمز عبور را بررسی کنید.',
       },
       en: {
         dir: 'ltr',
@@ -706,6 +713,10 @@
         confirmResetTrial: 'Are you sure you want to reset the free trial for this user?',
         actionSuccess: 'Action completed successfully.',
         actionFailed: 'Action failed: ',
+        authBtn: '🔑 Password',
+        promptAdminPassword: 'Enter admin password:',
+        passwordSaved: 'Password saved.',
+        unauthorizedErr: 'Admin authentication failed. Please check password.',
       }
     };
 
@@ -724,6 +735,7 @@
       document.documentElement.dir = texts.dir;
       document.body.className = texts.dir === 'ltr' ? 'ltr' : '';
       
+      document.getElementById('t-auth').innerText = texts.authBtn;
       document.getElementById('btn-lang').innerText = texts.langBtn;
       document.getElementById('t-brand-title').innerText = texts.brandTitle;
       document.getElementById('t-brand-sub').innerText = texts.brandSub;
@@ -764,11 +776,49 @@
       }, 3500);
     }
 
+    function getAdminPassword() {
+      const urlParams = new URLSearchParams(window.location.search);
+      const qPw = urlParams.get('password') || urlParams.get('pwd') || urlParams.get('key');
+      if (qPw) {
+        sessionStorage.setItem('admin_password', qPw);
+        return qPw;
+      }
+      return sessionStorage.getItem('admin_password') || '';
+    }
+
+    function setAdminPasswordPrompt() {
+      const current = getAdminPassword();
+      const entered = prompt(I18N[currentLang].promptAdminPassword, current);
+      if (entered !== null) {
+        sessionStorage.setItem('admin_password', entered.trim());
+        showToast(I18N[currentLang].passwordSaved, 'success');
+        loadUsers();
+      }
+    }
+
+    async function apiFetch(url, options = {}) {
+      options.headers = options.headers || {};
+      let pw = getAdminPassword();
+      if (pw) {
+        options.headers['X-Admin-Password'] = pw;
+      }
+      let res = await fetch(url, options);
+      if (res.status === 401) {
+        const entered = prompt(I18N[currentLang].promptAdminPassword);
+        if (entered) {
+          sessionStorage.setItem('admin_password', entered.trim());
+          options.headers['X-Admin-Password'] = entered.trim();
+          res = await fetch(url, options);
+        }
+      }
+      return res;
+    }
+
     async function loadUsers() {
       const icon = document.getElementById('refresh-icon');
       icon.classList.add('spin');
       try {
-        const res = await fetch('/api/users');
+        const res = await apiFetch('/api/users');
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const data = await res.json();
         allUsers = data.users || [];
@@ -931,7 +981,7 @@
 
     async function grantDays(chatId, days) {
       try {
-        const res = await fetch(`/api/users/${chatId}/grant`, {
+        const res = await apiFetch(`/api/users/${chatId}/grant`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ days: parseInt(days) })
@@ -955,7 +1005,7 @@
     async function revokeSub(chatId) {
       if (!confirm(I18N[currentLang].confirmRevoke)) return;
       try {
-        const res = await fetch(`/api/users/${chatId}/revoke`, { method: 'POST' });
+        const res = await apiFetch(`/api/users/${chatId}/revoke`, { method: 'POST' });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || 'Error revoking subscription');
         showToast(I18N[currentLang].actionSuccess, 'success');
@@ -968,7 +1018,7 @@
     async function resetTrial(chatId) {
       if (!confirm(I18N[currentLang].confirmResetTrial)) return;
       try {
-        const res = await fetch(`/api/users/${chatId}/reset_trial`, { method: 'POST' });
+        const res = await apiFetch(`/api/users/${chatId}/reset_trial`, { method: 'POST' });
         const data = await res.json();
         if (!res.ok) throw new Error(data.detail || 'Error resetting trial');
         showToast(I18N[currentLang].actionSuccess, 'success');

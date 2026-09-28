@@ -1616,6 +1616,19 @@ def _load_env_stores_into_db() -> int:
     return len(specs)
 
 
+def _start_admin_server() -> None:
+    """Run FastAPI admin panel in a background daemon thread."""
+    try:
+        import os
+        import uvicorn
+        port = int(os.environ.get("ADMIN_PORT", "8001"))
+        host = os.environ.get("ADMIN_HOST", "0.0.0.0")
+        logger.info("Starting Web Admin Panel on %s:%s ...", host, port)
+        uvicorn.run("web_admin:app", host=host, port=port, log_level="warning")
+    except Exception as e:
+        logger.exception("Failed to start Web Admin Panel: %s", e)
+
+
 def main():
     if not config.TELEGRAM_BOT_TOKEN:
         raise SystemExit("Set TELEGRAM_BOT_TOKEN in .env (see .env.example).")
@@ -1623,6 +1636,10 @@ def main():
     db.init_db()
     _load_env_stores_into_db()
     refresh_dynamic_stores()
+
+    import threading
+    admin_thread = threading.Thread(target=_start_admin_server, daemon=True, name="web_admin")
+    admin_thread.start()
 
     logger.info("Initializing Pure Telegram Bot (Polling mode)...")
     app = _build_application()

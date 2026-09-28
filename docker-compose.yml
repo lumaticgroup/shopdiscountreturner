@@ -9,6 +9,10 @@ services:
     environment:
       - DB_PATH=/app/data/discounts.db
       - PYTHONUNBUFFERED=1
+      - ADMIN_PORT=8001
+      - ADMIN_HOST=0.0.0.0
+    ports:
+      - "127.0.0.1:8001:8001"
     volumes:
       - ./data:/app/data
     # Resource boundaries: prevents Playwright Chromium memory exhaustion
