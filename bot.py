@@ -62,6 +62,8 @@ logger = logging.getLogger("bot")
 
 # Scrape serialization lock
 _scrape_lock = asyncio.Lock()
+# Per-chat delivery in-progress lock set to prevent overlapping concurrent runs
+_delivering_chats: set[int] = set()
 
 
 # ---------- Security & Login Rate-Limiting ----------
@@ -1500,6 +1502,10 @@ async def deliver_user_channels_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         if not channel_id:
             continue
 
+        if chat_id in _delivering_chats:
+            logger.debug("Skipping chat %s: delivery already in progress", chat_id)
+            continue
+
         if not _is_admin(chat_id) and not db.is_subscription_active(chat_id):
             logger.debug("Skipping deal delivery for chat %s: subscription not active", chat_id)
             continue
@@ -1517,12 +1523,15 @@ async def deliver_user_channels_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         lang = _user_lang(chat_id)
         sites = cfg.get("sites") or []
         categories = cfg.get("categories") or []
+
+        _delivering_chats.add(chat_id)
         try:
             candidates = db.list_user_channel_candidates(
                 chat_id=chat_id,
                 sites=sites,
                 category_ids=categories,
                 min_discount_pct=config.CHANNEL_MIN_DISCOUNT_PCT,
+                limit=15,
             )
             if candidates:
                 posted = await channel.post_user_channel_deals(
@@ -1535,11 +1544,12 @@ async def deliver_user_channels_job(context: ContextTypes.DEFAULT_TYPE) -> None:
                 logger.info("Delivered %d deals to chat %s (channel %s)", posted, chat_id, channel_id)
         except Exception:
             logger.exception("Delivery error for chat %s (channel %s)", chat_id, channel_id)
-
-        try:
-            db.set_user_last_delivered(chat_id, now.isoformat())
-        except Exception:
-            logger.exception("Failed updating last_delivered_at for chat %s", chat_id)
+        finally:
+            _delivering_chats.discard(chat_id)
+            try:
+                db.set_user_last_delivered(chat_id, now.isoformat())
+            except Exception:
+                logger.exception("Failed updating last_delivered_at for chat %s", chat_id)
 
 
 async def periodic_scrape_job(context: ContextTypes.DEFAULT_TYPE) -> None:

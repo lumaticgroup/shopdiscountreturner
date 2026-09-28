@@ -155,7 +155,7 @@ def test_deal_delivery_gated_by_subscription(monkeypatch):
         monkeypatch.setattr(
             db,
             "list_user_channel_candidates",
-            lambda chat_id, sites, category_ids, min_discount_pct: [{"id": 1, "title": "Discount Deal"}],
+            lambda chat_id, sites, category_ids, min_discount_pct, **kwargs: [{"id": 1, "title": "Discount Deal"}],
         )
 
         mock_context = MagicMock()

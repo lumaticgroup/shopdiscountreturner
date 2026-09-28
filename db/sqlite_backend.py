@@ -55,6 +55,32 @@ def _migrate_subscription_columns() -> None:
         c.execute("CREATE INDEX IF NOT EXISTS idx_user_configs_username ON user_configs(username)")
 
 
+def _migrate_user_product_seen_table() -> None:
+    with _conn() as c:
+        c.execute("""
+            CREATE TABLE IF NOT EXISTS user_product_seen (
+                chat_id INTEGER NOT NULL REFERENCES user_configs(chat_id) ON DELETE CASCADE,
+                storefront TEXT NOT NULL,
+                product_id TEXT NOT NULL,
+                is_seen INTEGER NOT NULL DEFAULT 1,
+                last_discount_pct INTEGER NOT NULL,
+                seen_at TEXT NOT NULL,
+                price REAL,
+                message_id INTEGER,
+                PRIMARY KEY (chat_id, storefront, product_id)
+            )
+        """)
+        c.execute("CREATE INDEX IF NOT EXISTS idx_user_product_seen_lookup ON user_product_seen(chat_id, storefront, product_id)")
+        try:
+            c.execute("""
+                INSERT OR IGNORE INTO user_product_seen (chat_id, storefront, product_id, is_seen, last_discount_pct, seen_at, price, message_id)
+                SELECT chat_id, storefront, product_id, 1, discount_pct, posted_at, price, message_id
+                FROM user_channel_posts
+            """)
+        except Exception:
+            pass
+
+
 def init_db() -> None:
     with _conn() as c:
         c.execute("PRAGMA journal_mode = WAL")
@@ -62,6 +88,7 @@ def init_db() -> None:
     _migrate_legacy_storefronts()
     _migrate_language_column()
     _migrate_subscription_columns()
+    _migrate_user_product_seen_table()
     sync_storefronts()
 
 
@@ -1147,11 +1174,13 @@ def list_user_channel_candidates(
     sites: list,
     category_ids: list,
     min_discount_pct: int,
+    limit: Optional[int] = None,
 ) -> list[dict]:
     """
     Deals for one user's channel. Empty categories means every category of
-    the chosen sites. A product is skipped when this user was already posted
-    the same or a deeper discount.
+    the chosen sites.
+    A product is skipped if this user has already seen it, UNLESS the current
+    discount_pct is strictly greater than the discount_pct when the user previously saw it.
     """
     clean_sites = [s for s in (sites or []) if isinstance(s, str) and s]
     if not clean_sites:
@@ -1160,12 +1189,14 @@ def list_user_channel_candidates(
     expanded = _expand_category_ids(category_ids) if category_ids else []
     site_ph = ",".join("?" * len(clean_sites))
     cat_sql = ""
-    params: list = [chat_id]
+    params: list = [chat_id, chat_id]
     params.extend(clean_sites)
     if expanded:
         cat_sql = " AND p.category_id IN (" + ",".join("?" * len(expanded)) + ")"
         params.extend(expanded)
     params.append(min_discount_pct)
+
+    limit_sql = f" LIMIT {int(limit)}" if (limit is not None and limit > 0) else ""
 
     sql = f"""SELECT p.storefront, p.product_id, p.name, p.brand, p.url,
                      p.image_url, p.price, p.original_price, p.discount_pct,
@@ -1173,6 +1204,10 @@ def list_user_channel_candidates(
                      cat.breadcrumb AS category_breadcrumb
                 FROM products p
                 LEFT JOIN categories cat ON cat.id = p.category_id
+                LEFT JOIN user_product_seen ups
+                       ON ups.chat_id = ?
+                      AND ups.storefront = p.storefront
+                      AND ups.product_id = p.product_id
                 LEFT JOIN user_channel_posts ucp
                        ON ucp.chat_id = ?
                       AND ucp.storefront = p.storefront
@@ -1180,23 +1215,43 @@ def list_user_channel_candidates(
                WHERE p.storefront IN ({site_ph})
                  {cat_sql}
                  AND p.discount_pct >= ?
-                 AND (ucp.product_id IS NULL OR p.discount_pct > ucp.discount_pct)
-               ORDER BY p.discount_pct DESC"""
+                 AND (
+                     (ups.product_id IS NULL AND ucp.product_id IS NULL)
+                     OR (p.discount_pct > COALESCE(ups.last_discount_pct, ucp.discount_pct))
+                 )
+               ORDER BY p.discount_pct DESC{limit_sql}"""
     with _conn() as c:
         rows = c.execute(sql, params).fetchall()
         return [dict(r) for r in rows]
 
 
-def record_user_channel_post(
+def mark_product_seen(
     chat_id: int,
     storefront: str,
     product_id: str,
     discount_pct: int,
-    price: Optional[float],
-    message_id: Optional[int],
+    price: Optional[float] = None,
+    message_id: Optional[int] = None,
 ) -> None:
+    """
+    Record that product was posted/seen by chat_id at discount_pct.
+    Idempotent upsert: updates last_discount_pct and seen_at.
+    """
     now = datetime.now(timezone.utc).isoformat()
     with _conn() as c:
+        c.execute(
+            """INSERT INTO user_product_seen
+                   (chat_id, storefront, product_id, is_seen,
+                    last_discount_pct, seen_at, price, message_id)
+               VALUES (?, ?, ?, 1, ?, ?, ?, ?)
+               ON CONFLICT(chat_id, storefront, product_id) DO UPDATE SET
+                   is_seen = 1,
+                   last_discount_pct = excluded.last_discount_pct,
+                   seen_at = excluded.seen_at,
+                   price = excluded.price,
+                   message_id = excluded.message_id""",
+            (chat_id, storefront, product_id, discount_pct, now, price, message_id),
+        )
         c.execute(
             """INSERT INTO user_channel_posts
                    (chat_id, storefront, product_id, posted_at,
@@ -1209,3 +1264,49 @@ def record_user_channel_post(
                    message_id = excluded.message_id""",
             (chat_id, storefront, product_id, now, discount_pct, price, message_id),
         )
+
+
+def is_product_seen(
+    chat_id: int,
+    storefront: str,
+    product_id: str,
+) -> tuple[bool, Optional[int]]:
+    """
+    Returns (is_seen, last_discount_pct) for a given product and user.
+    """
+    with _conn() as c:
+        row = c.execute(
+            """SELECT is_seen, last_discount_pct
+                 FROM user_product_seen
+                WHERE chat_id = ? AND storefront = ? AND product_id = ?""",
+            (chat_id, storefront, product_id),
+        ).fetchone()
+        if row:
+            return bool(row["is_seen"]), row["last_discount_pct"]
+        row2 = c.execute(
+            """SELECT discount_pct
+                 FROM user_channel_posts
+                WHERE chat_id = ? AND storefront = ? AND product_id = ?""",
+            (chat_id, storefront, product_id),
+        ).fetchone()
+        if row2:
+            return True, row2["discount_pct"]
+        return False, None
+
+
+def record_user_channel_post(
+    chat_id: int,
+    storefront: str,
+    product_id: str,
+    discount_pct: int,
+    price: Optional[float] = None,
+    message_id: Optional[int] = None,
+) -> None:
+    mark_product_seen(
+        chat_id=chat_id,
+        storefront=storefront,
+        product_id=product_id,
+        discount_pct=discount_pct,
+        price=price,
+        message_id=message_id,
+    )

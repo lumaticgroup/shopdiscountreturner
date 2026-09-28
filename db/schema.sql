@@ -192,3 +192,20 @@ CREATE TABLE IF NOT EXISTS user_channel_posts (
 );
 CREATE INDEX IF NOT EXISTS idx_user_channel_posts_chat
     ON user_channel_posts(chat_id);
+
+-- Per-user product seen tracking ledger.
+-- Each product sent to a user's channel is marked seen for that user only.
+-- If the product later receives a higher discount, it can be re-delivered.
+CREATE TABLE IF NOT EXISTS user_product_seen (
+    chat_id INTEGER NOT NULL REFERENCES user_configs(chat_id) ON DELETE CASCADE,
+    storefront TEXT NOT NULL,
+    product_id TEXT NOT NULL,
+    is_seen INTEGER NOT NULL DEFAULT 1,
+    last_discount_pct INTEGER NOT NULL,
+    seen_at TEXT NOT NULL,
+    price REAL,
+    message_id INTEGER,
+    PRIMARY KEY (chat_id, storefront, product_id)
+);
+CREATE INDEX IF NOT EXISTS idx_user_product_seen_lookup
+    ON user_product_seen(chat_id, storefront, product_id);
