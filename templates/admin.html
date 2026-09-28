@@ -1,0 +1,986 @@
+<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Shop Discount Returner - Admin Dashboard</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Vazirmatn:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg-gradient: linear-gradient(135deg, #0b0f19 0%, #0f172a 50%, #1e1b4b 100%);
+      --card-bg: rgba(255, 255, 255, 0.04);
+      --card-border: rgba(255, 255, 255, 0.08);
+      --card-hover: rgba(255, 255, 255, 0.07);
+      --text-main: #f8fafc;
+      --text-muted: #94a3b8;
+      --accent-primary: #6366f1;
+      --accent-glow: rgba(99, 102, 241, 0.35);
+      --success: #10b981;
+      --success-glow: rgba(16, 185, 129, 0.25);
+      --warning: #f59e0b;
+      --warning-glow: rgba(245, 158, 11, 0.25);
+      --danger: #ef4444;
+      --danger-glow: rgba(239, 68, 68, 0.25);
+      --font-fa: 'Vazirmatn', sans-serif;
+      --font-en: 'Outfit', sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    body {
+      background: var(--bg-gradient);
+      background-attachment: fixed;
+      color: var(--text-main);
+      font-family: var(--font-fa);
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      overflow-x: hidden;
+    }
+
+    body.ltr {
+      direction: ltr;
+      font-family: var(--font-en);
+    }
+
+    /* Container */
+    .container {
+      max-width: 1380px;
+      margin: 0 auto;
+      padding: 24px;
+      width: 100%;
+    }
+
+    /* Header */
+    header {
+      background: rgba(15, 23, 42, 0.65);
+      backdrop-filter: blur(20px);
+      border-bottom: 1px solid var(--card-border);
+      position: sticky;
+      top: 0;
+      z-index: 50;
+      padding: 16px 0;
+    }
+
+    .header-content {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 14px;
+    }
+
+    .brand-icon {
+      width: 44px;
+      height: 44px;
+      border-radius: 12px;
+      background: linear-gradient(135deg, #6366f1, #a855f7);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 22px;
+      box-shadow: 0 4px 15px var(--accent-glow);
+    }
+
+    .brand-title {
+      font-size: 1.25rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+
+    .brand-subtitle {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+
+    .header-controls {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
+      padding: 8px 16px;
+      border-radius: 10px;
+      font-size: 0.875rem;
+      font-weight: 500;
+      cursor: pointer;
+      border: 1px solid transparent;
+      transition: all 0.2s ease;
+      text-decoration: none;
+      font-family: inherit;
+    }
+
+    .btn-glass {
+      background: rgba(255, 255, 255, 0.05);
+      border-color: var(--card-border);
+      color: var(--text-main);
+    }
+
+    .btn-glass:hover {
+      background: rgba(255, 255, 255, 0.1);
+      border-color: rgba(255, 255, 255, 0.18);
+    }
+
+    .btn-primary {
+      background: linear-gradient(135deg, #4f46e5, #7c3aed);
+      color: #fff;
+      box-shadow: 0 4px 14px var(--accent-glow);
+    }
+
+    .btn-primary:hover {
+      background: linear-gradient(135deg, #4338ca, #6d28d9);
+      transform: translateY(-1px);
+    }
+
+    .btn-success {
+      background: rgba(16, 185, 129, 0.15);
+      border-color: rgba(16, 185, 129, 0.3);
+      color: #34d399;
+    }
+
+    .btn-success:hover {
+      background: rgba(16, 185, 129, 0.25);
+    }
+
+    .btn-danger {
+      background: rgba(239, 68, 68, 0.15);
+      border-color: rgba(239, 68, 68, 0.3);
+      color: #f87171;
+    }
+
+    .btn-danger:hover {
+      background: rgba(239, 68, 68, 0.25);
+    }
+
+    .btn-warning {
+      background: rgba(245, 158, 11, 0.15);
+      border-color: rgba(245, 158, 11, 0.3);
+      color: #fbbf24;
+    }
+
+    .btn-warning:hover {
+      background: rgba(245, 158, 11, 0.25);
+    }
+
+    /* Stats Grid */
+    .stats-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 16px;
+      margin: 24px 0;
+    }
+
+    .stat-card {
+      background: var(--card-bg);
+      backdrop-filter: blur(16px);
+      border: 1px solid var(--card-border);
+      border-radius: 16px;
+      padding: 20px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      transition: all 0.3s ease;
+      position: relative;
+      overflow: hidden;
+    }
+
+    .stat-card:hover {
+      background: var(--card-hover);
+      border-color: rgba(255, 255, 255, 0.15);
+      transform: translateY(-2px);
+    }
+
+    .stat-icon {
+      width: 52px;
+      height: 52px;
+      border-radius: 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 24px;
+      flex-shrink: 0;
+    }
+
+    .stat-val {
+      font-size: 1.85rem;
+      font-weight: 700;
+      line-height: 1.1;
+    }
+
+    .stat-label {
+      font-size: 0.85rem;
+      color: var(--text-muted);
+      margin-top: 4px;
+    }
+
+    /* Search & Filter Toolbar */
+    .toolbar {
+      background: var(--card-bg);
+      backdrop-filter: blur(16px);
+      border: 1px solid var(--card-border);
+      border-radius: 16px;
+      padding: 16px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 24px;
+    }
+
+    .search-box {
+      flex: 1;
+      min-width: 260px;
+      position: relative;
+    }
+
+    .search-input {
+      width: 100%;
+      background: rgba(15, 23, 42, 0.6);
+      border: 1px solid var(--card-border);
+      border-radius: 12px;
+      padding: 10px 16px;
+      color: var(--text-main);
+      font-family: inherit;
+      font-size: 0.9rem;
+      outline: none;
+      transition: border-color 0.2s;
+    }
+
+    .search-input:focus {
+      border-color: var(--accent-primary);
+      box-shadow: 0 0 0 3px var(--accent-glow);
+    }
+
+    .filter-chips {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .chip {
+      padding: 6px 14px;
+      border-radius: 20px;
+      font-size: 0.8rem;
+      font-weight: 500;
+      cursor: pointer;
+      background: rgba(255, 255, 255, 0.05);
+      border: 1px solid var(--card-border);
+      color: var(--text-muted);
+      transition: all 0.2s;
+    }
+
+    .chip:hover, .chip.active {
+      background: var(--accent-primary);
+      border-color: var(--accent-primary);
+      color: #fff;
+    }
+
+    /* Users Table */
+    .table-card {
+      background: var(--card-bg);
+      backdrop-filter: blur(16px);
+      border: 1px solid var(--card-border);
+      border-radius: 16px;
+      overflow: hidden;
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.25);
+    }
+
+    .table-container {
+      width: 100%;
+      overflow-x: auto;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      text-align: right;
+    }
+
+    body.ltr table {
+      text-align: left;
+    }
+
+    th {
+      background: rgba(15, 23, 42, 0.8);
+      padding: 14px 20px;
+      font-size: 0.8rem;
+      font-weight: 600;
+      color: var(--text-muted);
+      border-bottom: 1px solid var(--card-border);
+      white-space: nowrap;
+    }
+
+    td {
+      padding: 16px 20px;
+      font-size: 0.9rem;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+      vertical-align: middle;
+      white-space: nowrap;
+    }
+
+    tr:hover td {
+      background: rgba(255, 255, 255, 0.02);
+    }
+
+    /* User item styling */
+    .user-cell {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .avatar-circle {
+      width: 40px;
+      height: 40px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, #3b82f6, #8b5cf6);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 600;
+      color: #fff;
+      font-size: 0.95rem;
+    }
+
+    .username-link {
+      color: #60a5fa;
+      text-decoration: none;
+      font-weight: 600;
+      direction: ltr;
+      display: inline-block;
+    }
+
+    .username-link:hover {
+      text-decoration: underline;
+    }
+
+    .user-fullname {
+      font-size: 0.8rem;
+      color: var(--text-muted);
+    }
+
+    /* Badges */
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 10px;
+      border-radius: 8px;
+      font-size: 0.75rem;
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+
+    .badge-active {
+      background: rgba(16, 185, 129, 0.15);
+      border: 1px solid rgba(16, 185, 129, 0.3);
+      color: #34d399;
+    }
+
+    .badge-pending {
+      background: rgba(245, 158, 11, 0.15);
+      border: 1px solid rgba(245, 158, 11, 0.3);
+      color: #fbbf24;
+    }
+
+    .badge-expired {
+      background: rgba(239, 68, 68, 0.15);
+      border: 1px solid rgba(239, 68, 68, 0.3);
+      color: #f87171;
+    }
+
+    .badge-none {
+      background: rgba(148, 163, 184, 0.15);
+      border: 1px solid rgba(148, 163, 184, 0.3);
+      color: #94a3b8;
+    }
+
+    .badge-trial {
+      background: rgba(168, 85, 247, 0.15);
+      border: 1px solid rgba(168, 85, 247, 0.3);
+      color: #c084fc;
+    }
+
+    /* Action Buttons in Row */
+    .row-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .btn-xs {
+      padding: 5px 10px;
+      border-radius: 7px;
+      font-size: 0.75rem;
+    }
+
+    /* Empty state */
+    .empty-state {
+      padding: 60px 20px;
+      text-align: center;
+      color: var(--text-muted);
+    }
+
+    .empty-icon {
+      font-size: 48px;
+      margin-bottom: 12px;
+      opacity: 0.6;
+    }
+
+    /* Toast */
+    #toast-container {
+      position: fixed;
+      bottom: 24px;
+      left: 24px;
+      right: 24px;
+      display: flex;
+      flex-direction: column;
+      align-items: flex-end;
+      gap: 10px;
+      z-index: 100;
+      pointer-events: none;
+    }
+
+    body.ltr #toast-container {
+      align-items: flex-start;
+    }
+
+    .toast {
+      pointer-events: auto;
+      background: rgba(15, 23, 42, 0.95);
+      backdrop-filter: blur(16px);
+      border: 1px solid var(--card-border);
+      border-radius: 12px;
+      padding: 12px 20px;
+      font-size: 0.875rem;
+      box-shadow: 0 10px 25px rgba(0,0,0,0.4);
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      animation: slideIn 0.3s ease forwards;
+    }
+
+    @keyframes slideIn {
+      from { opacity: 0; transform: translateY(15px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+
+    /* Loading Spinner */
+    .spin {
+      animation: spin 1s linear infinite;
+    }
+    @keyframes spin {
+      100% { transform: rotate(360deg); }
+    }
+
+    /* Responsive */
+    @media (max-width: 768px) {
+      .header-content {
+        flex-direction: column;
+        align-items: stretch;
+      }
+      .header-controls {
+        justify-content: space-between;
+      }
+      .toolbar {
+        flex-direction: column;
+      }
+      .search-box {
+        width: 100%;
+      }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Header -->
+  <header>
+    <div class="container header-content">
+      <div class="brand">
+        <div class="brand-icon">⚡</div>
+        <div>
+          <div class="brand-title" id="t-brand-title">مدیریت کاربران و اشتراک‌ها</div>
+          <div class="brand-subtitle" id="t-brand-sub">Shop Discount Returner • پنل کنترل ادمین</div>
+        </div>
+      </div>
+      <div class="header-controls">
+        <button class="btn btn-glass" onclick="toggleLanguage()" id="btn-lang">
+          <span>🇬🇧 English</span>
+        </button>
+        <button class="btn btn-primary" onclick="loadUsers()" id="btn-refresh">
+          <span id="refresh-icon">🔄</span>
+          <span id="t-refresh">به‌روزرسانی</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Main Content -->
+  <main class="container">
+
+    <!-- Stats Overview -->
+    <div class="stats-grid">
+      <div class="stat-card">
+        <div class="stat-icon" style="background: rgba(99, 102, 241, 0.15); color: #818cf8;">👥</div>
+        <div>
+          <div class="stat-val" id="stat-total">0</div>
+          <div class="stat-label" id="t-stat-total">کل کاربران</div>
+        </div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-icon" style="background: rgba(16, 185, 129, 0.15); color: #34d399;">⭐</div>
+        <div>
+          <div class="stat-val" id="stat-active" style="color: #34d399;">0</div>
+          <div class="stat-label" id="t-stat-active">اشتراک فعال</div>
+        </div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-icon" style="background: rgba(245, 158, 11, 0.15); color: #fbbf24;">⏳</div>
+        <div>
+          <div class="stat-val" id="stat-pending" style="color: #fbbf24;">0</div>
+          <div class="stat-label" id="t-stat-pending">در انتظار پرداخت</div>
+        </div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-icon" style="background: rgba(239, 68, 68, 0.15); color: #f87171;">⛔</div>
+        <div>
+          <div class="stat-val" id="stat-expired" style="color: #f87171;">0</div>
+          <div class="stat-label" id="t-stat-expired">منقضی شده</div>
+        </div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-icon" style="background: rgba(168, 85, 247, 0.15); color: #c084fc;">🎁</div>
+        <div>
+          <div class="stat-val" id="stat-trial">0</div>
+          <div class="stat-label" id="t-stat-trial">تست ۳ روزه استفاده شده</div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Search & Filters -->
+    <div class="toolbar">
+      <div class="search-box">
+        <input type="text" id="search-input" class="search-input" placeholder="🔍 جستجو بر اساس یوزرنیم، نام یا شناسه چت…" oninput="filterUsers()">
+      </div>
+      <div class="filter-chips">
+        <div class="chip active" data-filter="all" onclick="setFilter('all', this)" id="t-filter-all">همه</div>
+        <div class="chip" data-filter="active" onclick="setFilter('active', this)" id="t-filter-active">فعال</div>
+        <div class="chip" data-filter="pending" onclick="setFilter('pending', this)" id="t-filter-pending">در انتظار پرداخت</div>
+        <div class="chip" data-filter="expired" onclick="setFilter('expired', this)" id="t-filter-expired">منقضی</div>
+        <div class="chip" data-filter="trial" onclick="setFilter('trial', this)" id="t-filter-trial">تست رایگان</div>
+      </div>
+    </div>
+
+    <!-- Users Table -->
+    <div class="table-card">
+      <div class="table-container">
+        <table>
+          <thead>
+            <tr>
+              <th id="th-user">کاربر (یوزرنیم / شناسه)</th>
+              <th id="th-status">وضعیت اشتراک</th>
+              <th id="th-remaining">باقیمانده / انقضا</th>
+              <th id="th-currency">واحد ارزی</th>
+              <th id="th-trial">تست ۳ روزه</th>
+              <th id="th-channel">کانال متصل</th>
+              <th id="th-actions">عملیات مدیریت</th>
+            </tr>
+          </thead>
+          <tbody id="users-tbody">
+            <!-- Dynamically populated -->
+          </tbody>
+        </table>
+      </div>
+      <div id="empty-state" class="empty-state" style="display: none;">
+        <div class="empty-icon">📭</div>
+        <div id="t-empty-msg">هیچ کاربری یافت نشد.</div>
+      </div>
+    </div>
+
+  </main>
+
+  <div id="toast-container"></div>
+
+  <script>
+    // Bilingual dictionary
+    const I18N = {
+      fa: {
+        dir: 'rtl',
+        langBtn: '🇬🇧 English',
+        brandTitle: 'مدیریت کاربران و اشتراک‌ها',
+        brandSub: 'Shop Discount Returner • پنل کنترل ادمین',
+        refresh: 'به‌روزرسانی',
+        statTotal: 'کل کاربران',
+        statActive: 'اشتراک فعال',
+        statPending: 'در انتظار پرداخت',
+        statExpired: 'منقضی شده',
+        statTrial: 'تست ۳ روزه استفاده شده',
+        searchPlaceholder: '🔍 جستجو بر اساس یوزرنیم، نام یا شناسه چت…',
+        filterAll: 'همه',
+        filterActive: 'فعال',
+        filterPending: 'در انتظار پرداخت',
+        filterExpired: 'منقضی',
+        filterTrial: 'تست رایگان',
+        thUser: 'کاربر (یوزرنیم / شناسه)',
+        thStatus: 'وضعیت اشتراک',
+        thRemaining: 'باقیمانده / انقضا',
+        thCurrency: 'واحد ارزی',
+        thTrial: 'تست ۳ روزه',
+        thChannel: 'کانال متصل',
+        thActions: 'عملیات مدیریت',
+        statusActive: 'فعال',
+        statusPending: 'در انتظار پرداخت',
+        statusExpired: 'منقضی شده',
+        statusNone: 'بدون اشتراک',
+        daysRemaining: '{d} روز باقیمانده',
+        trialUsed: 'استفاده شده',
+        trialNotUsed: 'استفاده نشده',
+        btnGrant30: '+۳۰ روز',
+        btnCustomDays: '+روز دلخواه',
+        btnRevoke: 'لغو اشتراک',
+        btnResetTrial: 'ریست تست',
+        emptyMsg: 'هیچ کاربری یافت نشد.',
+        promptCustomDays: 'تعداد روزهای اشتراک را وارد کنید:',
+        confirmRevoke: 'آیا از لغو اشتراک این کاربر اطمینان دارید؟',
+        confirmResetTrial: 'آیا از ریست سهمیه ۳ روز رایگان اطمینان دارید؟',
+        actionSuccess: 'عملیات با موفقیت انجام شد.',
+        actionFailed: 'خطا در انجام عملیات: ',
+      },
+      en: {
+        dir: 'ltr',
+        langBtn: '🇮🇷 فارسی',
+        brandTitle: 'User & Subscription Manager',
+        brandSub: 'Shop Discount Returner • Admin Dashboard',
+        refresh: 'Refresh',
+        statTotal: 'Total Users',
+        statActive: 'Active Subs',
+        statPending: 'Pending Payment',
+        statExpired: 'Expired',
+        statTrial: 'Trials Used',
+        searchPlaceholder: '🔍 Search by username, name or chat ID…',
+        filterAll: 'All',
+        filterActive: 'Active',
+        filterPending: 'Pending',
+        filterExpired: 'Expired',
+        filterTrial: 'Free Trial',
+        thUser: 'User (Username / ID)',
+        thStatus: 'Subscription Status',
+        thRemaining: 'Remaining / Expiry',
+        thCurrency: 'Currency',
+        thTrial: 'Free Trial',
+        thChannel: 'Connected Channel',
+        thActions: 'Admin Actions',
+        statusActive: 'Active',
+        statusPending: 'Pending Payment',
+        statusExpired: 'Expired',
+        statusNone: 'None',
+        daysRemaining: '{d} days left',
+        trialUsed: 'Claimed',
+        trialNotUsed: 'Not claimed',
+        btnGrant30: '+30 Days',
+        btnCustomDays: '+Custom',
+        btnRevoke: 'Revoke',
+        btnResetTrial: 'Reset Trial',
+        emptyMsg: 'No users found.',
+        promptCustomDays: 'Enter number of days to grant:',
+        confirmRevoke: 'Are you sure you want to revoke subscription for this user?',
+        confirmResetTrial: 'Are you sure you want to reset the free trial for this user?',
+        actionSuccess: 'Action completed successfully.',
+        actionFailed: 'Action failed: ',
+      }
+    };
+
+    let currentLang = 'fa';
+    let currentFilter = 'all';
+    let allUsers = [];
+
+    function toggleLanguage() {
+      currentLang = currentLang === 'fa' ? 'en' : 'fa';
+      applyLanguage();
+      renderUsers();
+    }
+
+    function applyLanguage() {
+      const texts = I18N[currentLang];
+      document.documentElement.dir = texts.dir;
+      document.body.className = texts.dir === 'ltr' ? 'ltr' : '';
+      
+      document.getElementById('btn-lang').innerText = texts.langBtn;
+      document.getElementById('t-brand-title').innerText = texts.brandTitle;
+      document.getElementById('t-brand-sub').innerText = texts.brandSub;
+      document.getElementById('t-refresh').innerText = texts.refresh;
+      document.getElementById('t-stat-total').innerText = texts.statTotal;
+      document.getElementById('t-stat-active').innerText = texts.statActive;
+      document.getElementById('t-stat-pending').innerText = texts.statPending;
+      document.getElementById('t-stat-expired').innerText = texts.statExpired;
+      document.getElementById('t-stat-trial').innerText = texts.statTrial;
+      document.getElementById('search-input').placeholder = texts.searchPlaceholder;
+      document.getElementById('t-filter-all').innerText = texts.filterAll;
+      document.getElementById('t-filter-active').innerText = texts.filterActive;
+      document.getElementById('t-filter-pending').innerText = texts.filterPending;
+      document.getElementById('t-filter-expired').innerText = texts.filterExpired;
+      document.getElementById('t-filter-trial').innerText = texts.filterTrial;
+      document.getElementById('th-user').innerText = texts.thUser;
+      document.getElementById('th-status').innerText = texts.thStatus;
+      document.getElementById('th-remaining').innerText = texts.thRemaining;
+      document.getElementById('th-currency').innerText = texts.thCurrency;
+      document.getElementById('th-trial').innerText = texts.thTrial;
+      document.getElementById('th-channel').innerText = texts.thChannel;
+      document.getElementById('th-actions').innerText = texts.thActions;
+      document.getElementById('t-empty-msg').innerText = texts.emptyMsg;
+    }
+
+    function showToast(message, type = 'info') {
+      const container = document.getElementById('toast-container');
+      const toast = document.createElement('div');
+      toast.className = 'toast';
+      const icon = type === 'success' ? '✅' : (type === 'error' ? '❌' : 'ℹ️');
+      toast.innerHTML = `<span>${icon}</span><span>${message}</span>`;
+      container.appendChild(toast);
+      setTimeout(() => {
+        toast.style.opacity = '0';
+        toast.style.transform = 'translateY(10px)';
+        toast.style.transition = 'all 0.3s';
+        setTimeout(() => toast.remove(), 300);
+      }, 3500);
+    }
+
+    async function loadUsers() {
+      const icon = document.getElementById('refresh-icon');
+      icon.classList.add('spin');
+      try {
+        const res = await fetch('/api/users');
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        const data = await res.json();
+        allUsers = data.users || [];
+        updateStats();
+        renderUsers();
+      } catch (err) {
+        showToast(I18N[currentLang].actionFailed + err.message, 'error');
+      } finally {
+        setTimeout(() => icon.classList.remove('spin'), 500);
+      }
+    }
+
+    function updateStats() {
+      const total = allUsers.length;
+      const active = allUsers.filter(u => u.is_active).length;
+      const pending = allUsers.filter(u => u.subscription_status === 'pending_payment').length;
+      const expired = allUsers.filter(u => u.subscription_status === 'expired').length;
+      const trial = allUsers.filter(u => u.trial_used).length;
+
+      document.getElementById('stat-total').innerText = total;
+      document.getElementById('stat-active').innerText = active;
+      document.getElementById('stat-pending').innerText = pending;
+      document.getElementById('stat-expired').innerText = expired;
+      document.getElementById('stat-trial').innerText = trial;
+    }
+
+    function setFilter(filter, el) {
+      currentFilter = filter;
+      document.querySelectorAll('.filter-chips .chip').forEach(c => c.classList.remove('active'));
+      el.classList.add('active');
+      renderUsers();
+    }
+
+    function filterUsers() {
+      renderUsers();
+    }
+
+    function renderUsers() {
+      const tbody = document.getElementById('users-tbody');
+      const emptyState = document.getElementById('empty-state');
+      const q = document.getElementById('search-input').value.trim().toLowerCase();
+      const texts = I18N[currentLang];
+
+      const filtered = allUsers.filter(user => {
+        // Filter chip
+        if (currentFilter === 'active' && !user.is_active) return false;
+        if (currentFilter === 'pending' && user.subscription_status !== 'pending_payment') return false;
+        if (currentFilter === 'expired' && user.subscription_status !== 'expired') return false;
+        if (currentFilter === 'trial' && !user.trial_used) return false;
+
+        // Search query
+        if (q) {
+          const uname = (user.username || '').toLowerCase();
+          const fname = (user.first_name || '').toLowerCase();
+          const cid = String(user.chat_id);
+          if (!uname.includes(q) && !fname.includes(q) && !cid.includes(q)) {
+            return false;
+          }
+        }
+        return true;
+      });
+
+      if (filtered.length === 0) {
+        tbody.innerHTML = '';
+        emptyState.style.display = 'block';
+        return;
+      }
+
+      emptyState.style.display = 'none';
+      let html = '';
+
+      filtered.forEach(u => {
+        const usernameDisp = u.username ? `@${u.username}` : '---';
+        const initial = (u.first_name || u.username || 'U')[0].toUpperCase();
+        
+        // Status Badge
+        let statusBadge = '';
+        if (u.is_active) {
+          statusBadge = `<span class="badge badge-active">🟢 ${texts.statusActive}</span>`;
+        } else if (u.subscription_status === 'pending_payment') {
+          statusBadge = `<span class="badge badge-pending">🟡 ${texts.statusPending}</span>`;
+        } else if (u.subscription_status === 'expired') {
+          statusBadge = `<span class="badge badge-expired">🔴 ${texts.statusExpired}</span>`;
+        } else {
+          statusBadge = `<span class="badge badge-none">⚪ ${texts.statusNone}</span>`;
+        }
+
+        // Remaining & Expiry
+        let remainingDisp = '---';
+        if (u.is_active && u.subscription_expires_at) {
+          const remText = texts.daysRemaining.replace('{d}', u.remaining_days);
+          const dateStr = u.subscription_expires_at.substring(0, 10);
+          remainingDisp = `<strong>${remText}</strong><br><small style="color: var(--text-muted);">${dateStr}</small>`;
+        } else if (u.subscription_expires_at) {
+          remainingDisp = `<small style="color: var(--text-muted);">${u.subscription_expires_at.substring(0, 10)}</small>`;
+        }
+
+        // Currency
+        let currDisp = u.currency_pref ? u.currency_pref.toUpperCase() : '---';
+        if (currDisp === 'AED') currDisp = '🇦🇪 50 AED';
+        if (currDisp === 'TOMAN') currDisp = '🇮🇷 3,000,000 Toman';
+
+        // Trial Badge
+        const trialBadge = u.trial_used 
+          ? `<span class="badge badge-trial">🎁 ${texts.trialUsed}</span>`
+          : `<span class="badge badge-none">${texts.trialNotUsed}</span>`;
+
+        // Channel info
+        let channelDisp = '---';
+        if (u.channel_title) {
+          channelDisp = `📢 ${u.channel_title}`;
+        } else if (u.channel_id) {
+          channelDisp = `📢 ${u.channel_id}`;
+        }
+
+        html += `
+          <tr>
+            <td>
+              <div class="user-cell">
+                <div class="avatar-circle">${initial}</div>
+                <div>
+                  <div>
+                    ${u.username ? `<a class="username-link" href="https://t.me/${u.username}" target="_blank">${usernameDisp}</a>` : usernameDisp}
+                  </div>
+                  <div class="user-fullname">${u.first_name || ''} <small>(${u.chat_id})</small></div>
+                </div>
+              </div>
+            </td>
+            <td>${statusBadge}</td>
+            <td>${remainingDisp}</td>
+            <td>${currDisp}</td>
+            <td>${trialBadge}</td>
+            <td>${channelDisp}</td>
+            <td>
+              <div class="row-actions">
+                <button class="btn btn-success btn-xs" onclick="grantDays(${u.chat_id}, 30)" title="${texts.btnGrant30}">
+                  ${texts.btnGrant30}
+                </button>
+                <button class="btn btn-glass btn-xs" onclick="promptCustomDays(${u.chat_id})" title="${texts.btnCustomDays}">
+                  ${texts.btnCustomDays}
+                </button>
+                ${u.is_active ? `
+                  <button class="btn btn-danger btn-xs" onclick="revokeSub(${u.chat_id})" title="${texts.btnRevoke}">
+                    ${texts.btnRevoke}
+                  </button>
+                ` : ''}
+                ${u.trial_used ? `
+                  <button class="btn btn-warning btn-xs" onclick="resetTrial(${u.chat_id})" title="${texts.btnResetTrial}">
+                    ${texts.btnResetTrial}
+                  </button>
+                ` : ''}
+              </div>
+            </td>
+          </tr>
+        `;
+      });
+
+      tbody.innerHTML = html;
+    }
+
+    async function grantDays(chatId, days) {
+      try {
+        const res = await fetch(`/api/users/${chatId}/grant`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ days: parseInt(days) })
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Error granting subscription');
+        showToast(I18N[currentLang].actionSuccess, 'success');
+        await loadUsers();
+      } catch (err) {
+        showToast(I18N[currentLang].actionFailed + err.message, 'error');
+      }
+    }
+
+    function promptCustomDays(chatId) {
+      const days = prompt(I18N[currentLang].promptCustomDays, "30");
+      if (days && !isNaN(parseInt(days)) && parseInt(days) > 0) {
+        grantDays(chatId, parseInt(days));
+      }
+    }
+
+    async function revokeSub(chatId) {
+      if (!confirm(I18N[currentLang].confirmRevoke)) return;
+      try {
+        const res = await fetch(`/api/users/${chatId}/revoke`, { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Error revoking subscription');
+        showToast(I18N[currentLang].actionSuccess, 'success');
+        await loadUsers();
+      } catch (err) {
+        showToast(I18N[currentLang].actionFailed + err.message, 'error');
+      }
+    }
+
+    async function resetTrial(chatId) {
+      if (!confirm(I18N[currentLang].confirmResetTrial)) return;
+      try {
+        const res = await fetch(`/api/users/${chatId}/reset_trial`, { method: 'POST' });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.detail || 'Error resetting trial');
+        showToast(I18N[currentLang].actionSuccess, 'success');
+        await loadUsers();
+      } catch (err) {
+        showToast(I18N[currentLang].actionFailed + err.message, 'error');
+      }
+    }
+
+    // Initialize
+    applyLanguage();
+    loadUsers();
+  </script>
+</body>
+</html>

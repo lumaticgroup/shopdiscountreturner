@@ -607,6 +607,156 @@ STRINGS: dict[str, dict[str, str]] = {
         "en": "none selected",
     },
 
+    # -------------------------------------------------------------
+    # Subscription, Free Trial & Payment Flow
+    # -------------------------------------------------------------
+    "username_required_prompt": {
+        "fa": (
+            "⚠️ *تنظیم نام کاربری \\(Username\\) در تلگرام الزامی است*\n\n"
+            "برای فعال‌سازی اشتراک، حساب کاربری و مدیریت پرداخت‌ها، حساب تلگرام شما باید دارای نام کاربری \\(@username\\) باشد\\.\n\n"
+            "لطفاً وارد تنظیمات تلگرام شده، یک نام کاربری برای خود تنظیم کنید و سپس دکمه زیر را لمس نمایید\\."
+        ),
+        "en": (
+            "⚠️ *Telegram Username is required*\n\n"
+            "To activate your subscription, account identity, and payment management, your Telegram account must have a username \\(@username\\)\\.\n\n"
+            "Please go to your Telegram Settings, set a username, and then tap the button below\\."
+        ),
+    },
+    "btn_check_username": {
+        "fa": "🔄 بررسی مجدد نام کاربری",
+        "en": "🔄 Check Username Again",
+    },
+    "ask_account_prompt": {
+        "fa": (
+            "👋 *وضعیت اشتراک*\n\n"
+            "آیا قبلاً اشتراک تهیه کرده‌اید یا کاربر جدید هستید؟\n\n"
+            "🎁 *کاربران جدید از ۳ روز استفاده کاملاً رایگان برخوردار می‌شوند\\!*"
+        ),
+        "en": (
+            "👋 *Subscription Status*\n\n"
+            "Do you already have an active subscription or are you a new subscriber?\n\n"
+            "🎁 *New users receive a 3\\-day free trial\\!*"
+        ),
+    },
+    "btn_have_account": {
+        "fa": "✅ اکانت دارم",
+        "en": "✅ I have an account",
+    },
+    "btn_new_account": {
+        "fa": "🎁 کاربر جدید (۳ روز رایگان)",
+        "en": "🎁 New User (3-Day Free Trial)",
+    },
+    "trial_granted": {
+        "fa": (
+            "🎉 *۳ روز استفاده رایگان برای شما فعال شد\\!*\n\n"
+            "تا تاریخ *{date}* می‌توانید به طور کامل از ربات و دریافت تخفیف‌ها در کانال خود استفاده کنید\\."
+        ),
+        "en": (
+            "🎉 *Your 3\\-day free trial is now active\\!*\n\n"
+            "You have full access to all bot features and deal postings until *{date}*\\."
+        ),
+    },
+    "trial_already_used": {
+        "fa": "ℹ️ سهمیه ۳ روز رایگان برای این نام کاربری قبلاً استفاده شده است\\. برای استفاده از ربات لطفاً اشتراک تهیه نمایید\\.",
+        "en": "ℹ️ The 3\\-day free trial has already been claimed for this username\\. Please purchase a subscription to continue\\.",
+    },
+    "payment_currency_prompt": {
+        "fa": (
+            "💳 *خرید و تمدید اشتراک ماهیانه*\n\n"
+            "هزینه اشتراک ماهانه ربات:\n"
+            "🇦🇪 *۵۰ درهم* امارات\n"
+            "🇮🇷 *۳,۰۰۰,۰۰۰ تومان* ایران\n\n"
+            "لطفاً واحد پول مورد نظر خود را برای پرداخت انتخاب نمایید:"
+        ),
+        "en": (
+            "💳 *Monthly Subscription Purchase*\n\n"
+            "Monthly subscription pricing:\n"
+            "🇦🇪 *50 AED* \\(United Arab Emirates\\)\n"
+            "🇮🇷 *3,000,000 Toman* \\(Iran\\)\n\n"
+            "Please select your preferred payment currency:"
+        ),
+    },
+    "btn_currency_aed": {
+        "fa": "🇦🇪 ۵۰ درهم ماهیانه",
+        "en": "🇦🇪 50 AED / month",
+    },
+    "btn_currency_toman": {
+        "fa": "🇮🇷 ۳ میلیون تومان ماهیانه",
+        "en": "🇮🇷 3,000,000 Toman / month",
+    },
+    "payment_pending_notice": {
+        "fa": (
+            "⏳ *درخواست پرداخت شما ثبت گردید*\n\n"
+            "پیام درخواست برای ادمین ارسال شد\\. ادمین به زودی اطلاعات پرداخت را به شما ارسال کرده و دسترسی ربات را برای شما فعال خواهد نمود\\.\n\n"
+            "نام کاربری: @{username}\n"
+            "واحد انتخابی: *{currency}*"
+        ),
+        "en": (
+            "⏳ *Your payment request has been recorded*\n\n"
+            "A notification was sent to the administrator\\. Admin will provide payment details shortly and activate your access\\.\n\n"
+            "Username: @{username}\n"
+            "Selected Currency: *{currency}*"
+        ),
+    },
+    "payment_approved_notice": {
+        "fa": "✅ *اشتراک شما فعال شد\\!*\n\n{days} روز اشتراک به حساب شما اضافه شد\\. تاریخ انقضا: *{date}*",
+        "en": "✅ *Your subscription has been activated\\!*\n\n{days} days of access added to your account\\. Expiry date: *{date}*",
+    },
+    "sub_status_banner": {
+        "fa": "⭐ *اشتراک فعال:* {days} روز باقیمانده \\(تا {date}\\)",
+        "en": "⭐ *Active Subscription:* {days} days remaining \\(until {date}\\)",
+    },
+    "sub_expired_notice": {
+        "fa": (
+            "⛔ *اشتراک شما به پایان رسیده است*\n\n"
+            "ارسال تخفیف‌ها به کانال شما موقتاً متوقف شده است\\. برای تمدید اشتراک روی دکمه زیر کلیک کنید\\."
+        ),
+        "en": (
+            "⛔ *Your subscription has expired*\n\n"
+            "Deal deliveries to your channel are paused\\. Tap the button below to renew your subscription\\."
+        ),
+    },
+    "btn_renew_subscription": {
+        "fa": "💳 تمدید اشتراک",
+        "en": "💳 Renew Subscription",
+    },
+    "admin_payment_alert": {
+        "fa": (
+            "🔔 *درخواست پرداخت اشتراک جدید\\!*\n\n"
+            "کاربر: @{username}\n"
+            "شناسه چت: `{chat_id}`\n"
+            "واحد انتخابی: *{currency}*\n"
+            "زمان: {date}"
+        ),
+        "en": (
+            "🔔 *New Subscription Payment Request\\!*\n\n"
+            "User: @{username}\n"
+            "Chat ID: `{chat_id}`\n"
+            "Currency: *{currency}*\n"
+            "Time: {date}"
+        ),
+    },
+    "btn_adm_approve_30": {
+        "fa": "✅ تایید پرداخت (+۳۰ روز)",
+        "en": "✅ Approve (+30 Days)",
+    },
+    "btn_adm_reject": {
+        "fa": "❌ رد درخواست",
+        "en": "❌ Reject",
+    },
+    "admin_approved_done": {
+        "fa": "✅ اشتراک کاربر @{username} به مدت ۳۰ روز فعال شد.",
+        "en": "✅ Subscription for @{username} granted for 30 days.",
+    },
+    "admin_rejected_done": {
+        "fa": "❌ درخواست پرداخت کاربر @{username} رد شد.",
+        "en": "❌ Payment request for @{username} rejected.",
+    },
+    "payment_rejected_notice": {
+        "fa": "❌ درخواست پرداخت شما تایید نشد یا لغو گردید\\. در صورت نیاز با پشتیبانی در تماس باشید\\.",
+        "en": "❌ Your payment request was not approved or was cancelled\\. Please contact support if you need assistance\\.",
+    },
+
 }
 
 

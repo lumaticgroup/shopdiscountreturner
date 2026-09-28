@@ -154,6 +154,16 @@ CREATE TABLE IF NOT EXISTS dynamic_stores (
 -- 'channel') until this bot is verified as an admin of their channel.
 CREATE TABLE IF NOT EXISTS user_configs (
     chat_id INTEGER PRIMARY KEY,
+    username TEXT,
+    first_name TEXT,
+    subscription_status TEXT NOT NULL DEFAULT 'none'
+        CHECK (subscription_status IN ('none', 'trial', 'active', 'expired', 'pending_approval')),
+    subscription_expires_at TEXT,
+    trial_used INTEGER NOT NULL DEFAULT 0
+        CHECK (trial_used IN (0, 1)),
+    currency_pref TEXT
+        CHECK (currency_pref IN ('AED', 'TOMAN')),
+    payment_requested_at TEXT,
     channel_id TEXT,
     channel_title TEXT,
     sites_json TEXT NOT NULL DEFAULT '[]',

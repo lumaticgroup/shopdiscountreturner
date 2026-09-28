@@ -228,11 +228,14 @@ def test_ui_renderers_output():
 def test_on_text_or_forward_admin_verification():
     async def _test():
         chat_id = 889900
-        db.ensure_user_config(chat_id)
+        db.ensure_user_account(chat_id, username="tester_8899", first_name="Tester")
+        db.grant_subscription_days(chat_id, days=30)
 
         # Mock Telegram Update & Context
         update = MagicMock()
         update.effective_chat.id = chat_id
+        update.effective_user.username = "tester_8899"
+        update.effective_user.first_name = "Tester"
         update.effective_message.text = "@my_discount_channel"
         update.effective_message.forward_origin = None
         update.effective_message.forward_from_chat = None
@@ -274,10 +277,13 @@ def test_on_text_or_forward_admin_verification():
 def test_on_text_or_forward_rejects_bot_or_user():
     async def _test():
         chat_id = 778899
-        db.ensure_user_config(chat_id)
+        db.ensure_user_account(chat_id, username="tester_7788", first_name="Tester")
+        db.grant_subscription_days(chat_id, days=30)
 
         update = MagicMock()
         update.effective_chat.id = chat_id
+        update.effective_user.username = "tester_7788"
+        update.effective_user.first_name = "Tester"
         update.effective_message.text = "@some_other_bot"
         update.effective_message.forward_origin = None
         update.effective_message.forward_from_chat = None

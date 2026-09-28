@@ -5,7 +5,7 @@ swap to Turso (libsql) later is drop-in — only this file changes.
 import json
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Optional
 
@@ -33,11 +33,34 @@ def _migrate_language_column() -> None:
             c.execute("ALTER TABLE user_prefs ADD COLUMN language_pref TEXT NOT NULL DEFAULT 'fa'")
 
 
+def _migrate_subscription_columns() -> None:
+    with _conn() as c:
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(user_configs)").fetchall()}
+        if not cols:
+            return
+        if "username" not in cols:
+            c.execute("ALTER TABLE user_configs ADD COLUMN username TEXT")
+        if "first_name" not in cols:
+            c.execute("ALTER TABLE user_configs ADD COLUMN first_name TEXT")
+        if "subscription_status" not in cols:
+            c.execute("ALTER TABLE user_configs ADD COLUMN subscription_status TEXT NOT NULL DEFAULT 'none'")
+        if "subscription_expires_at" not in cols:
+            c.execute("ALTER TABLE user_configs ADD COLUMN subscription_expires_at TEXT")
+        if "trial_used" not in cols:
+            c.execute("ALTER TABLE user_configs ADD COLUMN trial_used INTEGER NOT NULL DEFAULT 0")
+        if "currency_pref" not in cols:
+            c.execute("ALTER TABLE user_configs ADD COLUMN currency_pref TEXT")
+        if "payment_requested_at" not in cols:
+            c.execute("ALTER TABLE user_configs ADD COLUMN payment_requested_at TEXT")
+        c.execute("CREATE INDEX IF NOT EXISTS idx_user_configs_username ON user_configs(username)")
+
+
 def init_db() -> None:
     with _conn() as c:
         c.executescript(SCHEMA_PATH.read_text())
     _migrate_legacy_storefronts()
     _migrate_language_column()
+    _migrate_subscription_columns()
     sync_storefronts()
 
 
@@ -715,20 +738,277 @@ def get_user_config(chat_id: int) -> Optional[dict]:
         return _user_config_from_row(row) if row else None
 
 
-def ensure_user_config(chat_id: int) -> dict:
-    """Insert the channel-gate row if this chat has none yet."""
+def clean_username(username: Optional[str]) -> Optional[str]:
+    if not username or not isinstance(username, str):
+        return None
+    cleaned = username.strip().lstrip("@").lower()
+    return cleaned if cleaned else None
+
+
+def ensure_user_account(
+    chat_id: int,
+    username: Optional[str] = None,
+    first_name: Optional[str] = None,
+) -> dict:
+    """Upsert user_configs record and update username / first_name if provided."""
     now = datetime.now(timezone.utc).isoformat()
+    u = clean_username(username)
+    fn = first_name if (first_name and isinstance(first_name, str)) else None
     with _conn() as c:
         c.execute(
-            """INSERT INTO user_configs (chat_id, created_at, updated_at)
-               VALUES (?, ?, ?)
-               ON CONFLICT(chat_id) DO NOTHING""",
-            (chat_id, now, now),
+            """INSERT INTO user_configs (chat_id, username, first_name, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(chat_id) DO UPDATE SET
+                   username = COALESCE(excluded.username, user_configs.username),
+                   first_name = COALESCE(excluded.first_name, user_configs.first_name),
+                   updated_at = excluded.updated_at""",
+            (chat_id, u, fn, now, now),
         )
     cfg = get_user_config(chat_id)
     if cfg is None:
         raise RuntimeError(f"user config missing for chat_id={chat_id}")
     return cfg
+
+
+def ensure_user_config(
+    chat_id: int,
+    username: Optional[str] = None,
+    first_name: Optional[str] = None,
+) -> dict:
+    """Insert the channel-gate row if this chat has none yet."""
+    return ensure_user_account(chat_id, username, first_name)
+
+
+def get_user_subscription(chat_id: int) -> dict:
+    cfg = get_user_config(chat_id)
+    if not cfg:
+        return {
+            "status": "none",
+            "is_active": False,
+            "remaining_days": 0,
+            "expires_at": None,
+            "trial_used": False,
+            "currency_pref": None,
+            "username": None,
+            "first_name": None,
+        }
+
+    status = cfg.get("subscription_status") or "none"
+    expires_str = cfg.get("subscription_expires_at")
+    now = datetime.now(timezone.utc)
+    is_active = False
+    remaining_days = 0
+
+    if expires_str:
+        try:
+            expires_dt = datetime.fromisoformat(expires_str)
+            if expires_dt.tzinfo is None:
+                expires_dt = expires_dt.replace(tzinfo=timezone.utc)
+            if expires_dt > now:
+                is_active = True
+                delta = expires_dt - now
+                remaining_days = delta.days + (1 if delta.seconds > 0 else 0)
+            else:
+                if status in ("active", "trial"):
+                    status = "expired"
+        except Exception:
+            pass
+
+    return {
+        "status": status,
+        "is_active": is_active,
+        "remaining_days": remaining_days,
+        "expires_at": expires_str,
+        "trial_used": bool(cfg.get("trial_used")),
+        "currency_pref": cfg.get("currency_pref"),
+        "username": cfg.get("username"),
+        "first_name": cfg.get("first_name"),
+    }
+
+
+def is_subscription_active(chat_id: int) -> bool:
+    return get_user_subscription(chat_id)["is_active"]
+
+
+def grant_free_trial(
+    chat_id: int,
+    username: Optional[str] = None,
+    days: int = 3,
+    trial_days: Optional[int] = None,
+) -> tuple[bool, str]:
+    """
+    Grants 3-day free trial if this user or username has never used trial before.
+    Returns (True, "trial_granted") or (False, "trial_already_used").
+    """
+    if trial_days is not None:
+        days = trial_days
+    u = clean_username(username)
+    now = datetime.now(timezone.utc)
+    with _conn() as c:
+        query = "SELECT chat_id, trial_used FROM user_configs WHERE chat_id = ?"
+        params: list = [chat_id]
+        if u:
+            query += " OR (username = ? AND trial_used = 1)"
+            params.append(u)
+        rows = c.execute(query, params).fetchall()
+        for r in rows:
+            if r["trial_used"]:
+                return False, "trial_already_used"
+
+        expires_at = (now + timedelta(days=days)).isoformat()
+        now_str = now.isoformat()
+        c.execute(
+            """UPDATE user_configs
+                  SET trial_used = 1,
+                      subscription_status = 'trial',
+                      subscription_expires_at = ?,
+                      username = COALESCE(?, username),
+                      updated_at = ?
+                WHERE chat_id = ?""",
+            (expires_at, u, now_str, chat_id),
+        )
+    return True, "trial_granted"
+
+
+def get_user_account(chat_id: int) -> Optional[dict]:
+    return get_user_config(chat_id)
+
+
+def request_subscription_payment(
+    chat_id: int,
+    currency: str,
+    username: Optional[str] = None,
+    first_name: Optional[str] = None,
+) -> dict:
+    curr = currency.upper().strip()
+    if curr not in ("AED", "TOMAN"):
+        raise ValueError(f"invalid currency: {currency}")
+    now = datetime.now(timezone.utc).isoformat()
+    u = clean_username(username)
+    with _conn() as c:
+        c.execute(
+            """UPDATE user_configs
+                  SET currency_pref = ?,
+                      subscription_status = 'pending_approval',
+                      payment_requested_at = ?,
+                      username = COALESCE(?, username),
+                      first_name = COALESCE(?, first_name),
+                      updated_at = ?
+                WHERE chat_id = ?""",
+            (curr, now, u, first_name, now, chat_id),
+        )
+    return get_user_subscription(chat_id)
+
+
+def grant_subscription_days(
+    chat_id: int, days: int = 30, currency: Optional[str] = None
+) -> dict:
+    """
+    Grants or extends subscription by `days`.
+    If current subscription is active, adds to current expiration;
+    otherwise starts from now.
+    """
+    cfg = get_user_config(chat_id)
+    now = datetime.now(timezone.utc)
+    base_dt = now
+
+    if cfg and cfg.get("subscription_expires_at"):
+        try:
+            curr_exp = datetime.fromisoformat(cfg["subscription_expires_at"])
+            if curr_exp.tzinfo is None:
+                curr_exp = curr_exp.replace(tzinfo=timezone.utc)
+            if curr_exp > now:
+                base_dt = curr_exp
+        except Exception:
+            pass
+
+    new_expires = (base_dt + timedelta(days=days)).isoformat()
+    now_str = now.isoformat()
+    with _conn() as c:
+        if currency:
+            c.execute(
+                """UPDATE user_configs
+                      SET subscription_status = 'active',
+                          subscription_expires_at = ?,
+                          currency_pref = ?,
+                          updated_at = ?
+                    WHERE chat_id = ?""",
+                (new_expires, currency.upper(), now_str, chat_id),
+            )
+        else:
+            c.execute(
+                """UPDATE user_configs
+                      SET subscription_status = 'active',
+                          subscription_expires_at = ?,
+                          updated_at = ?
+                    WHERE chat_id = ?""",
+                (new_expires, now_str, chat_id),
+            )
+    return get_user_subscription(chat_id)
+
+
+def revoke_subscription(chat_id: int) -> dict:
+    now_str = datetime.now(timezone.utc).isoformat()
+    with _conn() as c:
+        c.execute(
+            """UPDATE user_configs
+                  SET subscription_status = 'expired',
+                      subscription_expires_at = ?,
+                      updated_at = ?
+                WHERE chat_id = ?""",
+            (now_str, now_str, chat_id),
+        )
+    return get_user_subscription(chat_id)
+
+
+def reset_user_trial(chat_id: int) -> dict:
+    now_str = datetime.now(timezone.utc).isoformat()
+    with _conn() as c:
+        c.execute(
+            """UPDATE user_configs
+                  SET trial_used = 0,
+                      subscription_status = 'none',
+                      subscription_expires_at = NULL,
+                      updated_at = ?
+                WHERE chat_id = ?""",
+            (now_str, chat_id),
+        )
+    return get_user_subscription(chat_id)
+
+
+def list_all_users_for_admin() -> list[dict]:
+    with _conn() as c:
+        rows = c.execute(
+            "SELECT * FROM user_configs ORDER BY created_at DESC"
+        ).fetchall()
+        results = []
+        now = datetime.now(timezone.utc)
+        for r in rows:
+            d = _user_config_from_row(r)
+            status = d.get("subscription_status") or "none"
+            expires_str = d.get("subscription_expires_at")
+            remaining_days = 0
+            is_active = False
+            if expires_str:
+                try:
+                    exp_dt = datetime.fromisoformat(expires_str)
+                    if exp_dt.tzinfo is None:
+                        exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+                    if exp_dt > now:
+                        is_active = True
+                        delta = exp_dt - now
+                        remaining_days = delta.days + (1 if delta.seconds > 0 else 0)
+                    else:
+                        if status in ("active", "trial"):
+                            status = "expired"
+                except Exception:
+                    pass
+
+            d["effective_status"] = status
+            d["is_active"] = is_active
+            d["remaining_days"] = remaining_days
+            results.append(d)
+        return results
 
 
 def set_user_config_channel(

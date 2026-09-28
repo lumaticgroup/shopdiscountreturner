@@ -156,6 +156,57 @@ def _language_keyboard() -> InlineKeyboardMarkup:
     ])
 
 
+def _render_username_required(lang: str = "fa") -> tuple[str, InlineKeyboardMarkup]:
+    text = t("username_required_prompt", lang)
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton(t("btn_check_username", lang), callback_data="user:check_username")]
+    ])
+    return text, kb
+
+
+def _render_ask_account(lang: str = "fa") -> tuple[str, InlineKeyboardMarkup]:
+    text = t("ask_account_prompt", lang)
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton(t("btn_have_account", lang), callback_data="sub:have")],
+        [InlineKeyboardButton(t("btn_new_account", lang), callback_data="sub:new")],
+    ])
+    return text, kb
+
+
+def _render_currency_picker(lang: str = "fa") -> tuple[str, InlineKeyboardMarkup]:
+    text = t("payment_currency_prompt", lang)
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton(t("btn_currency_aed", lang), callback_data="sub:curr:AED")],
+        [InlineKeyboardButton(t("btn_currency_toman", lang), callback_data="sub:curr:TOMAN")],
+    ])
+    return text, kb
+
+
+def _render_payment_pending(
+    lang: str, username: str, currency: str
+) -> tuple[str, InlineKeyboardMarkup]:
+    curr_label = "AED (درهم)" if currency.upper() == "AED" else "Toman (تومان)"
+    text = t(
+        "payment_pending_notice",
+        lang,
+        username=escape_md_v2(username or "---"),
+        currency=escape_md_v2(curr_label),
+    )
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton(t("btn_check_username", lang), callback_data="sub:have")],
+        [InlineKeyboardButton(t("btn_renew_subscription", lang), callback_data="sub:pay")],
+    ])
+    return text, kb
+
+
+def _render_subscription_expired(lang: str = "fa") -> tuple[str, InlineKeyboardMarkup]:
+    text = t("sub_expired_notice", lang)
+    kb = InlineKeyboardMarkup([
+        [InlineKeyboardButton(t("btn_renew_subscription", lang), callback_data="sub:pay")],
+    ])
+    return text, kb
+
+
 def _render_onboarding_prompt(
     bot_username: Optional[str], lang: str = "fa", is_admin: bool = False
 ) -> tuple[str, Optional[InlineKeyboardMarkup]]:
@@ -192,7 +243,19 @@ def _render_config_menu(
 
     interval_minutes = cfg.get("interval_minutes") or 60
 
-    text = t(
+    sub_banner = ""
+    chat_id = cfg.get("chat_id")
+    if chat_id and not is_admin:
+        sub = db.get_user_subscription(chat_id)
+        if sub.get("is_active") and sub.get("expires_at"):
+            sub_banner = t(
+                "sub_status_banner",
+                lang,
+                days=sub["remaining_days"],
+                date=escape_md_v2(sub["expires_at"][:10]),
+            ) + "\n\n"
+
+    text = sub_banner + t(
         "config_menu_body",
         lang,
         channel=escape_md_v2(channel_display),
@@ -317,7 +380,19 @@ def _render_finalized_summary(
 
     interval_minutes = cfg.get("interval_minutes") or 60
 
-    text = t(
+    sub_banner = ""
+    chat_id = cfg.get("chat_id")
+    if chat_id and not is_admin:
+        sub = db.get_user_subscription(chat_id)
+        if sub.get("is_active") and sub.get("expires_at"):
+            sub_banner = t(
+                "sub_status_banner",
+                lang,
+                days=sub["remaining_days"],
+                date=escape_md_v2(sub["expires_at"][:10]),
+            ) + "\n\n"
+
+    text = sub_banner + t(
         "cfg_finalized_summary",
         lang,
         channel=escape_md_v2(channel_display),
@@ -432,9 +507,10 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """
     First touch:
       1. If no language chosen, prompt with language selector.
-      2. If onboarding_step == 'channel' (or no channel_id): prompt user to connect channel.
-      3. If onboarding_step == 'config' and not finalized: show config menu.
-      4. If finalized: show configuration summary with edit button.
+      2. If non-admin: require username & verify active subscription or trial.
+      3. If onboarding_step == 'channel' (or no channel_id): prompt user to connect channel.
+      4. If onboarding_step == 'config' and not finalized: show config menu.
+      5. If finalized: show configuration summary with edit button.
     """
     chat_id = update.effective_chat.id
     lang_pref = db.get_language_pref(chat_id)
@@ -449,6 +525,36 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lang = lang_pref
     cfg = db.ensure_user_config(chat_id)
     is_admin_user = _is_admin(chat_id)
+    eff_user = update.effective_user
+
+    # Non-admins must have a username and an active subscription/trial
+    if not is_admin_user:
+        username = eff_user.username if eff_user else None
+        if not username:
+            text, kb = _render_username_required(lang)
+            await update.effective_message.reply_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+            return
+
+        db.ensure_user_account(
+            chat_id=chat_id,
+            username=username,
+            first_name=eff_user.first_name if eff_user else None,
+        )
+
+        sub = db.get_user_subscription(chat_id)
+        if not sub.get("is_active"):
+            status = sub.get("status")
+            if status in ("pending_payment", "pending_approval"):
+                text, kb = _render_payment_pending(lang, username, sub.get("currency") or "AED")
+                await update.effective_message.reply_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+                return
+            if status == "expired":
+                text, kb = _render_subscription_expired(lang)
+                await update.effective_message.reply_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+                return
+            text, kb = _render_ask_account(lang)
+            await update.effective_message.reply_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+            return
 
     if cfg.get("finalized"):
         text, kb = _render_finalized_summary(cfg, lang, is_admin=is_admin_user)
@@ -741,6 +847,37 @@ async def on_text_or_forward(update: Update, context: ContextTypes.DEFAULT_TYPE)
     chat_id = update.effective_chat.id
     lang = _user_lang(chat_id)
     cfg = db.ensure_user_config(chat_id)
+    msg = update.effective_message
+    is_admin_user = _is_admin(chat_id)
+
+    if not is_admin_user:
+        eff_user = update.effective_user
+        username = eff_user.username if eff_user else None
+        if not username:
+            text, kb = _render_username_required(lang)
+            await msg.reply_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+            return
+
+        db.ensure_user_account(
+            chat_id=chat_id,
+            username=username,
+            first_name=eff_user.first_name if eff_user else None,
+        )
+
+        sub = db.get_user_subscription(chat_id)
+        if not sub.get("is_active"):
+            status = sub.get("status")
+            if status in ("pending_payment", "pending_approval"):
+                text, kb = _render_payment_pending(lang, username, sub.get("currency") or "AED")
+                await msg.reply_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+                return
+            if status == "expired":
+                text, kb = _render_subscription_expired(lang)
+                await msg.reply_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+                return
+            text, kb = _render_ask_account(lang)
+            await msg.reply_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+            return
 
     if cfg.get("onboarding_step") != "channel":
         return
@@ -849,9 +986,87 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         chosen_lang = data.split(":")[1]
         db.set_language_pref(chat_id, chosen_lang)
         lang = chosen_lang
-        cfg = db.ensure_user_config(chat_id)
         await query.answer()
 
+        is_admin_user = _is_admin(chat_id)
+        eff_user = query.from_user
+
+        if not is_admin_user:
+            username = eff_user.username if eff_user else None
+            if not username:
+                text, kb = _render_username_required(lang)
+                await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+                return
+
+            db.ensure_user_account(
+                chat_id=chat_id,
+                username=username,
+                first_name=eff_user.first_name if eff_user else None,
+            )
+
+            sub = db.get_user_subscription(chat_id)
+            if not sub.get("is_active"):
+                status = sub.get("status")
+                if status in ("pending_payment", "pending_approval"):
+                    text, kb = _render_payment_pending(lang, username, sub.get("currency") or "AED")
+                    await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+                    return
+                if status == "expired":
+                    text, kb = _render_subscription_expired(lang)
+                    await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+                    return
+                text, kb = _render_ask_account(lang)
+                await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+                return
+
+        cfg = db.ensure_user_config(chat_id)
+        if cfg.get("onboarding_step") == "channel" or not cfg.get("channel_id"):
+            text, kb = _render_onboarding_prompt(context.bot.username, lang, is_admin_user)
+            await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+        elif cfg.get("finalized"):
+            text, kb = _render_finalized_summary(cfg, lang, is_admin_user)
+            await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+        else:
+            text, kb = _render_config_menu(cfg, lang, is_admin_user)
+            await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+        return
+
+    # 2. Username check
+    if data == "user:check_username":
+        eff_user = query.from_user
+        username = eff_user.username if eff_user else None
+        if not username:
+            await query.answer(t("username_required_prompt", lang)[:50], show_alert=True)
+            text, kb = _render_username_required(lang)
+            try:
+                await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+            except Exception:
+                pass
+            return
+
+        db.ensure_user_account(
+            chat_id=chat_id,
+            username=username,
+            first_name=eff_user.first_name if eff_user else None,
+        )
+        await query.answer("✅")
+
+        sub = db.get_user_subscription(chat_id)
+        if not sub.get("is_active"):
+            status = sub.get("status")
+            if status in ("pending_payment", "pending_approval"):
+                text, kb = _render_payment_pending(lang, username, sub.get("currency") or "AED")
+                await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+                return
+            if status == "expired":
+                text, kb = _render_subscription_expired(lang)
+                await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+                return
+            text, kb = _render_ask_account(lang)
+            await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+            return
+
+        cfg = db.ensure_user_config(chat_id)
         if cfg.get("onboarding_step") == "channel" or not cfg.get("channel_id"):
             text, kb = _render_onboarding_prompt(context.bot.username, lang, _is_admin(chat_id))
             await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
@@ -863,13 +1078,193 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
         return
 
-    # 2. Configuration flow & Gate
+    # 3. Subscription status and trial choices
+    if data == "sub:have":
+        eff_user = query.from_user
+        username = eff_user.username if eff_user else None
+        if username:
+            db.ensure_user_account(chat_id, username=username, first_name=eff_user.first_name)
+        sub = db.get_user_subscription(chat_id)
+        if sub.get("is_active"):
+            await query.answer("✅")
+            cfg = db.ensure_user_config(chat_id)
+            if cfg.get("onboarding_step") == "channel" or not cfg.get("channel_id"):
+                text, kb = _render_onboarding_prompt(context.bot.username, lang, _is_admin(chat_id))
+                await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+            elif cfg.get("finalized"):
+                text, kb = _render_finalized_summary(cfg, lang, _is_admin(chat_id))
+                await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+            else:
+                text, kb = _render_config_menu(cfg, lang, _is_admin(chat_id))
+                await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+            return
+
+        if sub.get("status") in ("pending_payment", "pending_approval"):
+            await query.answer()
+            text, kb = _render_payment_pending(lang, username or "---", sub.get("currency") or "AED")
+            await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+            return
+
+        await query.answer()
+        text, kb = _render_currency_picker(lang)
+        await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+        return
+
+    if data == "sub:new":
+        eff_user = query.from_user
+        username = eff_user.username if eff_user else None
+        if not username:
+            text, kb = _render_username_required(lang)
+            await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+            return
+
+        db.ensure_user_account(chat_id, username=username, first_name=eff_user.first_name)
+        ok, _ = db.grant_free_trial(chat_id, username=username, trial_days=3)
+        if ok:
+            await query.answer("🎉 3-day trial activated!", show_alert=True)
+            sub = db.get_user_subscription(chat_id)
+            exp_date = (sub.get("expires_at") or "")[:10]
+            trial_text = t("trial_granted", lang, date=escape_md_v2(exp_date))
+            channel_text, kb = _render_onboarding_prompt(context.bot.username, lang, _is_admin(chat_id))
+            full_text = f"{trial_text}\n\n{channel_text}"
+            await query.edit_message_text(full_text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+            return
+        else:
+            await query.answer(t("trial_already_used", lang), show_alert=True)
+            notice = t("trial_already_used", lang)
+            curr_text, kb = _render_currency_picker(lang)
+            full_text = f"{notice}\n\n{curr_text}"
+            await query.edit_message_text(full_text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+            return
+
+    if data == "sub:pay":
+        await query.answer()
+        text, kb = _render_currency_picker(lang)
+        await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+        return
+
+    if data.startswith("sub:curr:"):
+        currency = data.split(":")[2].upper()
+        eff_user = query.from_user
+        username = eff_user.username or "---"
+        db.request_subscription_payment(chat_id, currency=currency)
+        await query.answer()
+
+        text, kb = _render_payment_pending(lang, username=username, currency=currency)
+        await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+
+        curr_label = "AED (50 درهم)" if currency == "AED" else "Toman (3,000,000 تومان)"
+        now_str = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        admin_text = t(
+            "admin_payment_alert",
+            "fa",
+            username=escape_md_v2(username),
+            chat_id=chat_id,
+            currency=escape_md_v2(curr_label),
+            date=escape_md_v2(now_str),
+        )
+        adm_kb = InlineKeyboardMarkup([
+            [
+                InlineKeyboardButton(t("btn_adm_approve_30", "fa"), callback_data=f"adm:sub:approve:{chat_id}"),
+                InlineKeyboardButton(t("btn_adm_reject", "fa"), callback_data=f"adm:sub:reject:{chat_id}"),
+            ]
+        ])
+        for adm_id in (config.ADMIN_CHAT_IDS or []):
+            try:
+                await context.bot.send_message(
+                    chat_id=adm_id,
+                    text=admin_text,
+                    reply_markup=adm_kb,
+                    parse_mode=ParseMode.MARKDOWN_V2,
+                )
+            except Exception:
+                logger.exception("Failed notifying admin %s about payment request", adm_id)
+        return
+
+    # 4. Admin subscription approvals/rejections from bot alerts
+    if data.startswith("adm:sub:approve:"):
+        if not _is_admin(chat_id):
+            await query.answer(t("admin_only_error", lang), show_alert=True)
+            return
+        target_chat_id = int(data.split(":")[3])
+        target_user = db.get_user_account(target_chat_id)
+        target_username = target_user.get("username") if target_user else str(target_chat_id)
+        sub = db.grant_subscription_days(target_chat_id, days=30)
+        exp_date = (sub.get("expires_at") or "")[:10]
+
+        await query.answer("Approved!")
+        done_msg = t("admin_approved_done", lang, username=target_username)
+        await query.edit_message_text(f"{done_msg}\n\nExpiry: {exp_date}")
+
+        user_lang = _user_lang(target_chat_id)
+        user_notify_text = t(
+            "payment_approved_notice",
+            user_lang,
+            days=30,
+            date=escape_md_v2(exp_date),
+        )
+        try:
+            target_cfg = db.get_user_config(target_chat_id) or {}
+            if target_cfg.get("onboarding_step") == "channel" or not target_cfg.get("channel_id"):
+                prompt_text, kb = _render_onboarding_prompt(context.bot.username, user_lang, False)
+                combined = f"{user_notify_text}\n\n{prompt_text}"
+                await context.bot.send_message(target_chat_id, combined, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+            elif target_cfg.get("finalized"):
+                summary_text, kb = _render_finalized_summary(target_cfg, user_lang, False)
+                combined = f"{user_notify_text}\n\n{summary_text}"
+                await context.bot.send_message(target_chat_id, combined, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+            else:
+                cfg_text, kb = _render_config_menu(target_cfg, user_lang, False)
+                combined = f"{user_notify_text}\n\n{cfg_text}"
+                await context.bot.send_message(target_chat_id, combined, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+        except Exception:
+            logger.exception("Failed notifying user %s about subscription approval", target_chat_id)
+        return
+
+    if data.startswith("adm:sub:reject:"):
+        if not _is_admin(chat_id):
+            await query.answer(t("admin_only_error", lang), show_alert=True)
+            return
+        target_chat_id = int(data.split(":")[3])
+        target_user = db.get_user_account(target_chat_id)
+        target_username = target_user.get("username") if target_user else str(target_chat_id)
+        db.revoke_subscription(target_chat_id)
+
+        await query.answer("Rejected!")
+        done_msg = t("admin_rejected_done", lang, username=target_username)
+        await query.edit_message_text(done_msg)
+
+        user_lang = _user_lang(target_chat_id)
+        user_reject_text = t("payment_rejected_notice", user_lang)
+        re_text, re_kb = _render_currency_picker(user_lang)
+        combined = f"{user_reject_text}\n\n{re_text}"
+        try:
+            await context.bot.send_message(target_chat_id, combined, reply_markup=re_kb, parse_mode=ParseMode.MARKDOWN_V2)
+        except Exception:
+            logger.exception("Failed notifying user %s about subscription rejection", target_chat_id)
+        return
+
+    # 5. Configuration flow & Gate
     if data.startswith("cfg:"):
         cfg = db.ensure_user_config(chat_id)
-        # Gate check: configuration is locked until channel is verified
+        is_admin_user = _is_admin(chat_id)
+
+        # Gate check 1: Subscription active
+        if not is_admin_user:
+            sub = db.get_user_subscription(chat_id)
+            if not sub.get("is_active"):
+                await query.answer(t("sub_expired_notice", lang)[:50], show_alert=True)
+                text, kb = _render_subscription_expired(lang)
+                try:
+                    await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
+                except Exception:
+                    pass
+                return
+
+        # Gate check 2: configuration is locked until channel is verified
         if cfg.get("onboarding_step") == "channel" or not cfg.get("channel_id"):
             await query.answer(t("onboarding_gate_alert", lang), show_alert=True)
-            text, kb = _render_onboarding_prompt(context.bot.username, lang, _is_admin(chat_id))
+            text, kb = _render_onboarding_prompt(context.bot.username, lang, is_admin_user)
             try:
                 await query.edit_message_text(text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
             except Exception:
@@ -1103,6 +1498,10 @@ async def deliver_user_channels_job(context: ContextTypes.DEFAULT_TYPE) -> None:
         chat_id = cfg["chat_id"]
         channel_id = cfg.get("channel_id")
         if not channel_id:
+            continue
+
+        if not _is_admin(chat_id) and not db.is_subscription_active(chat_id):
+            logger.debug("Skipping deal delivery for chat %s: subscription not active", chat_id)
             continue
 
         interval_min = int(cfg.get("interval_minutes") or 60)
