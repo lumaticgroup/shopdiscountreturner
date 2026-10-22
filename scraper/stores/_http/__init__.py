@@ -1,0 +1,175 @@
+"""Shared HTTP listing flow for stores with server-rendered product data."""
+
+import asyncio
+import logging
+import math
+from abc import abstractmethod
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+from typing import Optional
+from urllib.parse import urljoin, urlsplit
+
+import httpx
+
+import config
+import db
+from scraper.base import Storefront, StoreScraper
+from scraper.categories import is_outlet_category, slugify
+from scraper.models import ScrapedProduct
+
+logger = logging.getLogger("scraper.http")
+
+
+@dataclass(frozen=True)
+class HTTPStorefront(Storefront):
+    base_url: str
+    listings: tuple[tuple[str, str], ...]
+
+
+@dataclass
+class ListingPage:
+    products: list[ScrapedProduct]
+    raw_ids: set[str]
+    next_url: Optional[str] = None
+
+
+def absolute_url(value: Optional[str], base_url: str) -> Optional[str]:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        url = urljoin(base_url, value.strip())
+        parsed = urlsplit(url)
+    except ValueError:
+        return None
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return None
+    return url
+
+
+def discount_prices(price, original_price) -> Optional[tuple[float, float, int]]:
+    """Accept real price reductions only; coupons and badges are not prices."""
+    if isinstance(price, bool) or isinstance(original_price, bool):
+        return None
+    try:
+        price, original_price = float(price), float(original_price)
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not all(math.isfinite(v) for v in (price, original_price)):
+        return None
+    if not 0 < price < original_price:
+        return None
+    pct = round((original_price - price) / original_price * 100)
+    if pct <= 0 or pct < config.MIN_DISCOUNT_PCT:
+        return None
+    return price, original_price, pct
+
+
+async def _get_listing(client: httpx.AsyncClient, url: str) -> httpx.Response:
+    response = await client.get(url)
+    if response.status_code in (429, 503):
+        retry_after = response.headers.get("Retry-After", "60")
+        try:
+            delay = float(retry_after)
+        except ValueError:
+            try:
+                deadline = parsedate_to_datetime(retry_after)
+                delay = (deadline - datetime.now(timezone.utc)).total_seconds()
+            except (TypeError, ValueError, OverflowError):
+                delay = 60
+        # One bounded retry, never earlier than the server's requested time.
+        # Longer rate limits stop this run and leave earlier pages intact.
+        if math.isfinite(delay) and delay <= 60:
+            logger.warning("Listing temporarily unavailable (%d); retrying in %.0fs",
+                           response.status_code, max(0, delay))
+            await asyncio.sleep(max(0, delay))
+            response = await client.get(url)
+    response.raise_for_status()
+    return response
+
+
+class HTTPListingStore(StoreScraper):
+    """Sequential, bounded pagination using each site's actual next-page link.
+
+    Store parsers reject unexpected pages/currencies instead of treating an
+    access-denied page as a successful empty scrape. Completed pages are saved
+    immediately, so a later network failure does not discard collected deals.
+    """
+
+    async def prepare(self, client: httpx.AsyncClient, sf: HTTPStorefront) -> None:
+        pass
+
+    @abstractmethod
+    def parse_page(self, html: str, sf: HTTPStorefront, url: str) -> ListingPage:
+        """Extract products, unfiltered IDs and pagination from a listing."""
+
+    async def scrape(
+        self,
+        storefront_code: str,
+        *,
+        max_pages_per_category: int,
+        concurrency: int,
+        dry_run: bool = False,
+    ) -> dict:
+        sf = next((s for s in self.storefronts if s.code == storefront_code), None)
+        if sf is None:
+            raise ValueError(f"{self.code}: unknown storefront {storefront_code!r}")
+
+        kept_ids: set[str] = set()
+        raw_ids: set[str] = set()
+        category_count = 0
+        fetched_pages = 0
+        if max_pages_per_category < 1:
+            return {"categories": 0, "products": 0, "items": 0, "dry_run": dry_run}
+
+        async with httpx.AsyncClient(
+            timeout=40.0,
+            follow_redirects=True,
+            headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "en-US,en;q=0.9"},
+        ) as client:
+            await self.prepare(client, sf)
+            for name, path in sf.listings:
+                url = urljoin(sf.base_url, path)
+                seen_ids: set[str] = set()
+                seen_urls: set[str] = set()
+                category_id = None
+                for _ in range(max_pages_per_category):
+                    if url in seen_urls:
+                        break
+                    seen_urls.add(url)
+                    if urlsplit(url).netloc != urlsplit(sf.base_url).netloc:
+                        raise ValueError(f"{sf.code}: listing changed host")
+                    if fetched_pages:
+                        await asyncio.sleep(1.5)
+                    response = await _get_listing(client, url)
+                    if response.url.host != urlsplit(sf.base_url).hostname:
+                        raise ValueError(f"{sf.code}: unexpected storefront redirect")
+                    page = self.parse_page(response.text, sf, str(response.url))
+                    fetched_pages += 1
+                    new_ids = page.raw_ids - seen_ids
+                    if not new_ids:
+                        break
+                    if not seen_ids:
+                        category_count += 1
+                        if not dry_run:
+                            category_id = db.upsert_category(
+                                storefront=sf.code, name=name, slug=slugify(name),
+                                breadcrumb=name, depth=0, parent_id=None,
+                            )
+                    products = [p for p in page.products if p.product_id in new_ids]
+                    for product in products:
+                        product.category_id = category_id
+                        product.is_outlet |= is_outlet_category(name, path)
+                    if not dry_run:
+                        db.upsert_products(products)
+                    seen_ids.update(page.raw_ids)
+                    raw_ids.update(page.raw_ids)
+                    kept_ids.update(p.product_id for p in products)
+                    logger.info("%s %s: %d items, %d qualifying deals", sf.code, name,
+                                len(page.raw_ids), len(products))
+                    if not page.next_url:
+                        break
+                    url = urljoin(str(response.url), page.next_url)
+
+        return {"categories": category_count, "products": len(kept_ids),
+                "items": len(raw_ids), "dry_run": dry_run}
