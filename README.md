@@ -1,7 +1,7 @@
 # discount bot
 
-Telegram bot that scrapes **every discounted product** across
-Turkey (TL) and UAE (AED) storefronts, and custom dynamic stores,
+Telegram bot that scrapes discounted products across
+Turkey and UAE storefronts, and custom dynamic stores,
 categorises them, and serves them back through an interactive inline-button UI.
 A daily digest fires at 9am server time, and an auto-publishing firehose posts deals to a Telegram channel.
 
@@ -24,11 +24,13 @@ shopdiscountreturner/
 │   ├── __init__.py           # scrape_storefront(code) entry
 │   ├── categories.py         # top-level category discovery
 │   ├── models.py             # Product, Category models
-│   └── stores/               # Store scrapers (Trendyol, Shein, Generic API/Header)
+│   └── stores/               # Store plugins; shared _browser, _http and _generic flows
 ├── scripts/inspect_page.py   # diagnostic
 ├── tests/
 │   ├── test_formatters.py
-│   └── test_shein_api.py
+│   ├── test_shein_api.py
+│   ├── test_http_stores.py   # New store parsing, pagination and persistence
+│   └── test_store_flows.py   # Store selection, jobs, channel posting and reloads
 └── requirements.txt
 ```
 
@@ -52,6 +54,8 @@ python -m scripts.inspect_page --storefront trendyol_tr
 # 2. First scrape (writes to discounts.db)
 python -m scraper --storefront trendyol_tr
 python -m scraper --storefront trendyol_uae
+python -m scraper --storefront modanisa_uae --max-pages 2
+python -m scraper --storefront levelshoes_uae --max-pages 2
 
 # 3. Start the Telegram Bot
 python bot.py
@@ -64,7 +68,7 @@ python bot.py
 | Command | What it does |
 |---|---|
 | `/start` | Interactive welcome menu & deal browser |
-| `/storefront` | Pick active storefront (Trendyol/Shein × Turkey/UAE) |
+| `/storefront` | Pick any registered storefront from the table below |
 | `/categories` | Tap through the category tree; paginated results |
 | `/top` | Top 20 biggest discounts today |
 | `/outlet` | Outlet / clearance items only |
@@ -89,8 +93,51 @@ You can add custom stores without writing new Python code:
 1. In chat using `/addstore <JSON>` (see `/sample_store` for templates).
 2. In `.env` with variables named `STORE_<NAME>`.
 
+## Built-in storefronts
+
+| Store | Codes / currencies | Scrape source |
+|---|---|---|
+| Trendyol | `trendyol_tr` TL; `trendyol_uae` AED | Browser-backed internal search API |
+| Shein | `shein_tr` TL; `shein_uae` AED | Browser listing state |
+| Modanisa | `modanisa_tr` TL; `modanisa_uae` **USD** | Visible outlet listing prices; shipping country set per session |
+| Level Shoes | `levelshoes_uae` AED | Women's, men's and kids' footwear listing state |
+
+These plugins are discovered automatically and synced into SQLite on startup;
+no manual store registration or schema migration is needed. Restart the bot
+after updating the code. All use the existing `MIN_DISCOUNT_PCT` filter,
+category/search queries, subscriptions and channel-post deduplication.
+
+Modanisa quotes UAE orders in USD. The parser validates country and currency
+and uses the displayed product price, excluding basket-threshold promotions
+and coupon-only savings. Level Shoes currently returns full-price items in
+the sampled pages; these are correctly excluded until actual reductions exist.
+Coverage is bounded by `MAX_PAGES_PER_CATEGORY`, not the entire site inventory.
+
+New HTTP scrapers stop on unexpected pages or currency changes. They retain
+completed pages if a later request fails, and retry HTTP 429/503 once only when
+the requested `Retry-After` delay is at most 60 seconds (60 seconds by default).
+Retailer blocking, rate limits and later page changes can still interrupt a run.
+
+Other requested stores were investigated on 2026-10-22 but are **not enabled**:
+
+- Hepsiburada, N11, Namshi, Noon, Ounass, Sivvi, Temu, DHgate and Banggood: HTTP/browser
+  probes encountered access-denied pages, protocol errors or connectivity failures
+  from this environment. Ounass initially returned products but subsequent
+  HTTP and browser checks returned a Cloudflare challenge (429), so it was not
+  enabled. Sivvi redirected to Namshi. These results do not imply
+  permanent unavailability from every deployment region.
+- Morhipo redirects to Boyner, so it is not registered as an independent store.
+- AliExpress: a browser listing was accessible, but the inspected SKU/coupon
+  prices did not provide a trustworthy original product price. No discounts are
+  inferred from tracking URLs or coupon offers.
+
 ## Tests
 
 ```bash
-pytest tests/
+pip install pytest
+DB_PATH="$(mktemp /tmp/discount-tests.XXXXXX.db)" pytest tests/
 ```
+
+The DB override keeps the existing language-preference test away from your
+normal database. New store tests use isolated temporary databases and sanitized
+public-page fixtures in `tests/fixtures/`; they do not contact retailers or Telegram.

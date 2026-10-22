@@ -140,6 +140,18 @@ STRINGS: dict[str, dict[str, str]] = {
         "fa": "شین امارات (درهم)",
         "en": "Shein UAE (AED)",
     },
+    "sf_modanisa_tr": {
+        "fa": "مودانیسا ترکیه (لیر)",
+        "en": "Modanisa Turkey (TL)",
+    },
+    "sf_modanisa_uae": {
+        "fa": "مودانیسا امارات (دلار)",
+        "en": "Modanisa UAE (USD)",
+    },
+    "sf_levelshoes_uae": {
+        "fa": "لول شوز امارات (درهم)",
+        "en": "Level Shoes UAE (AED)",
+    },
 
     # -------------------------------------------------------------
     # Refresh Deals & Scraper Feedback

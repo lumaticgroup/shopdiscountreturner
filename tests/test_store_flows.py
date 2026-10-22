@@ -1,0 +1,219 @@
+"""Exercise shared bot flows for existing and newly registered storefronts.
+
+SQLite is real and isolated; Telegram and retailer calls never leave the tests.
+"""
+
+import asyncio
+import json
+import sqlite3
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+from telegram.error import BadRequest, Forbidden
+from telegram.ext import CommandHandler
+
+import bot
+import channel
+import config
+import db
+import env_stores
+from formatters import escape_md_v2
+from scraper.models import ScrapedProduct
+from scraper import stores
+
+STOREFRONT_CODES = tuple(stores.STOREFRONTS)
+
+
+@pytest.fixture(autouse=True)
+def isolated_runtime(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "discounts.db"))
+    monkeypatch.setattr(config, "TELEGRAM_CHANNEL_ID", "@test_channel")
+    monkeypatch.setattr(config, "CHANNEL_MIN_DISCOUNT_PCT", 35)
+    monkeypatch.setattr(config, "MIN_DISCOUNT_PCT", 35)
+    monkeypatch.setattr(config, "ADMIN_CHAT_IDS", set())
+    monkeypatch.setattr(bot, "_last_scrape_at", {})
+    monkeypatch.setattr(bot, "_scrape_lock", asyncio.Lock())
+    monkeypatch.setattr(bot, "_channel_lock", asyncio.Lock())
+    monkeypatch.setattr(asyncio, "sleep", AsyncMock())
+    db.init_db()
+
+
+def seed_deal(code, *, image=False):
+    sf = stores.STOREFRONTS[code]
+    category_id = db.upsert_category(code, "Shoes", "shoes", "Shoes", 0, None)
+    product = ScrapedProduct(
+        product_id="shared-id", storefront=code, name=f"Shoes {code}",
+        url=f"https://example.com/{code}/product", price=50, original_price=100,
+        discount_pct=50, currency=sf.currency, category_id=category_id,
+        image_url="https://example.com/product.jpg" if image else None,
+    )
+    db.upsert_products([product])
+    return product
+
+
+def telegram_client():
+    message = SimpleNamespace(message_id=101)
+    return SimpleNamespace(send_photo=AsyncMock(return_value=message),
+                           send_message=AsyncMock(return_value=message))
+
+
+@pytest.mark.parametrize("code", STOREFRONT_CODES)
+@pytest.mark.parametrize("lang", ["fa", "en"])
+def test_store_selection_updates_browsing_and_subscription(code, lang):
+    chat_id = 123
+    product = seed_deal(code)
+    db.set_language_pref(chat_id, lang)
+    db.add_subscriber(chat_id)
+    query = SimpleNamespace(data="sf:" + code, message=SimpleNamespace(chat_id=chat_id),
+                            answer=AsyncMock(), edit_message_text=AsyncMock())
+
+    asyncio.run(bot.on_callback(SimpleNamespace(callback_query=query), SimpleNamespace()))
+
+    assert db.get_storefront_pref(chat_id) == code
+    assert db.list_subscribers()[0]["storefront_pref"] == code
+    assert escape_md_v2(bot._storefront_display(code, lang)) in query.edit_message_text.call_args.args[0]
+    text, _, _ = bot._build_top(chat_id)
+    assert product.url in text and product.currency in text
+    _, keyboard, _ = bot._build_categories(chat_id)
+    assert keyboard.inline_keyboard[0][0].callback_data == f"cat:{product.category_id}:0"
+    assert db.search_products(code, "Shoes")[0]["product_id"] == product.product_id
+
+
+def test_channel_keeps_same_product_ids_separate_and_reposts_only_better_deals():
+    products = [seed_deal(code) for code in STOREFRONT_CODES]
+    client = telegram_client()
+
+    assert asyncio.run(channel.post_qualifying_deals(client)) == len(products)
+    assert client.send_message.await_count == len(products)
+    assert asyncio.run(channel.post_qualifying_deals(client)) == 0
+
+    product = next(p for p in products if p.storefront == "modanisa_uae")
+    product.price, product.discount_pct = 35, 65
+    db.upsert_products([product])
+    assert asyncio.run(channel.post_qualifying_deals(client)) == 1
+    assert product.url in client.send_message.call_args.kwargs["text"]
+    assert not db.list_channel_candidates(35)
+
+
+def test_channel_image_failure_falls_back_to_text_and_records_success():
+    product = seed_deal("modanisa_uae", image=True)
+    client = telegram_client()
+    client.send_photo.side_effect = BadRequest("Wrong file identifier/HTTP URL specified")
+
+    assert asyncio.run(channel.post_qualifying_deals(client)) == 1
+    client.send_photo.assert_awaited_once()
+    client.send_message.assert_awaited_once()
+    assert product.url in client.send_message.call_args.kwargs["text"]
+    assert not db.list_channel_candidates(35)
+
+
+def test_failed_channel_posts_are_not_marked_as_delivered():
+    seed_deal("levelshoes_uae", image=True)
+    client = telegram_client()
+    client.send_photo.side_effect = Forbidden("Bot is not a member of the channel")
+
+    assert asyncio.run(channel.post_qualifying_deals(client)) == 0
+    client.send_photo.assert_awaited_once()
+    client.send_message.assert_not_awaited()
+    assert len(db.list_channel_candidates(35)) == 1
+
+
+@pytest.mark.parametrize("job_name", ["daily_digest_job", "auto_publish_job"])
+def test_scheduled_jobs_include_all_stores_and_survive_one_store_failure(monkeypatch, job_name):
+    async def scrape(code, **kwargs):
+        if code == "levelshoes_uae":
+            raise RuntimeError("Simulated retailer outage")
+        return {"products": 0, "categories": 0, "dry_run": False}
+
+    scrape_mock = AsyncMock(side_effect=scrape)
+    publish_mock = AsyncMock(return_value=0)
+    monkeypatch.setattr(bot, "scrape_storefront", scrape_mock)
+    monkeypatch.setattr(channel, "post_qualifying_deals", publish_mock)
+    db.set_setting("publish_mode", "auto")
+    product = seed_deal("modanisa_uae")
+    db.add_subscriber(123)
+    db.set_storefront_pref(123, product.storefront)
+    db.set_language_pref(123, "en")
+    client = telegram_client()
+
+    asyncio.run(getattr(bot, job_name)(SimpleNamespace(bot=client)))
+
+    assert [call.args[0] for call in scrape_mock.await_args_list] == list(STOREFRONT_CODES)
+    publish_mock.assert_awaited_once_with(client)
+    if job_name == "daily_digest_job":
+        client.send_message.assert_awaited_once()
+        assert product.url in client.send_message.call_args.kwargs["text"]
+        assert client.send_message.call_args.kwargs["chat_id"] == 123
+
+
+def test_manual_publish_mode_does_not_scrape_or_post(monkeypatch):
+    scrape = AsyncMock()
+    publish = AsyncMock()
+    monkeypatch.setattr(bot, "scrape_storefront", scrape)
+    monkeypatch.setattr(channel, "post_qualifying_deals", publish)
+    db.set_setting("publish_mode", "manual")
+
+    asyncio.run(bot.auto_publish_job(SimpleNamespace(bot=telegram_client())))
+
+    scrape.assert_not_awaited()
+    publish.assert_not_awaited()
+
+
+def test_startup_registers_commands_and_scheduled_jobs(monkeypatch):
+    monkeypatch.setattr(config, "TELEGRAM_BOT_TOKEN", "123456:TEST_TOKEN_ONLY")
+
+    async def check_application():
+        app = bot._build_application()
+        commands = {command for handler in app.handlers[0]
+                    if isinstance(handler, CommandHandler) for command in handler.commands}
+        assert {"start", "storefront", "categories", "discounts", "search",
+                "subscribe", "publish", "admin", "admin_login"} <= commands
+        assert {job.name for job in app.job_queue.jobs()} == {"daily_discount_digest", "auto_publish"}
+        await app.shutdown()
+
+    asyncio.run(check_application())
+
+
+def test_dynamic_store_reload_preserves_new_static_stores():
+    # Restore the dictionaries in-place so imports held by bot.py remain valid.
+    original_stores = stores.STORES.copy()
+    original_storefronts = stores.STOREFRONTS.copy()
+    spec = {
+        "code": "testshop", "display_name": "Test Shop", "flow_type": "api",
+        "base_url": "https://example.com", "currency": "USD", "storefront_code": "testshop_us",
+        "config": {"list_url": "https://example.com/products", "fields": {"product_id": "$.id"}},
+    }
+    parsed = env_stores.load_env_stores({"STORE_TESTSHOP": json.dumps(spec)})
+    assert len(parsed) == 1
+    try:
+        db.upsert_dynamic_store(**parsed[0], enabled=True, created_by=None)
+        assert stores.refresh_dynamic_stores() == 1
+        assert set(STOREFRONT_CODES) <= set(stores.STOREFRONTS)
+        assert stores.store_for_storefront("testshop_us").code == "testshop"
+        for code in STOREFRONT_CODES:
+            assert stores.STOREFRONTS[code] is original_storefronts[code]
+        db.set_dynamic_store_enabled("testshop", False)
+        assert stores.refresh_dynamic_stores() == 0
+        assert set(stores.STOREFRONTS) == set(STOREFRONT_CODES)
+    finally:
+        stores.STORES.clear()
+        stores.STORES.update(original_stores)
+        stores.STOREFRONTS.clear()
+        stores.STOREFRONTS.update(original_storefronts)
+
+
+def test_database_reinitialization_preserves_existing_products_and_preferences():
+    product = seed_deal("trendyol_tr")
+    db.set_storefront_pref(123, "modanisa_uae")
+    db.set_language_pref(123, "en")
+    db.init_db()
+
+    assert db.top_discounts("trendyol_tr")[0]["product_id"] == product.product_id
+    assert db.get_storefront_pref(123) == "modanisa_uae"
+    assert db.get_language_pref(123) == "en"
+    with sqlite3.connect(config.DB_PATH) as connection:
+        assert connection.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+        assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
+        codes = {row[0] for row in connection.execute("SELECT code FROM storefronts")}
+        assert codes == set(STOREFRONT_CODES)

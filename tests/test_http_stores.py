@@ -1,0 +1,314 @@
+"""New store mappings and their DB/bot integration, without network access."""
+
+import asyncio
+import copy
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import httpx
+import pytest
+from bs4 import BeautifulSoup
+
+import config
+import db
+from formatters import format_channel_caption
+from scraper.stores import STOREFRONTS, store_for_storefront
+from scraper.stores import _http, levelshoes
+from scraper.stores.levelshoes.api import parse_listing as parse_level
+from scraper.stores.modanisa.api import parse_listing as parse_modanisa
+
+FIXTURES = Path(__file__).parent / "fixtures"
+
+
+def fixture(name):
+    return (FIXTURES / name).read_text()
+
+
+@pytest.fixture(autouse=True)
+def isolated_db(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "discounts.db"))
+    monkeypatch.setattr(config, "MIN_DISCOUNT_PCT", 35)
+    db.init_db()
+
+
+def level_state():
+    soup = BeautifulSoup(fixture("levelshoes_listing.html"), "lxml")
+    return json.loads(soup.script.string)
+
+
+def level_listing(state):
+    root = state["props"]["pageProps"]["__APOLLO_STATE__"]["ROOT_QUERY"]
+    return next(v for k, v in root.items() if k.startswith("_productList:"))
+
+
+def level_html(state):
+    return '<script id="__NEXT_DATA__">' + json.dumps(state) + '</script>'
+
+
+def discounted_level_state():
+    state = level_state()
+    for item in level_listing(state)["products"]:
+        item["rawSalePrice"] = item["rawOriginalPrice"] / 2
+    return state
+
+
+def test_modanisa_uae_uses_usd_and_visible_reduced_price():
+    sf = STOREFRONTS["modanisa_uae"]
+    page = parse_modanisa(fixture("modanisa_uae_listing.html"), sf, sf.base_url + sf.listings[0][1])
+    assert len(page.products) == 3
+    assert (page.products[0].price, page.products[0].original_price,
+            page.products[0].discount_pct, page.products[0].currency) == (26.39, 43.99, 40, "USD")
+    assert page.products[0].is_outlet
+    assert page.next_url == "/en/flash-deals-12.list?page=2"
+
+
+def test_modanisa_conditional_basket_coupon_is_not_a_product_discount():
+    sf = STOREFRONTS["modanisa_tr"]
+    page = parse_modanisa(fixture("modanisa_tr_listing.html"), sf, sf.base_url + sf.listings[0][1])
+    assert len(page.raw_ids) == 1
+    assert not page.products
+    assert page.next_url == "/outlet-12.list?page=2"
+
+
+def test_modanisa_turkish_decimal_and_secondary_price():
+    soup = BeautifulSoup(fixture("modanisa_tr_listing.html"), "lxml")
+    card = soup.select_one('[data-testid="listing-product"]')
+    for node in card.select('[data-testid*="price"]'):
+        node.decompose()
+    card.append(BeautifulSoup('''<div data-testid="listing-product-primary-price"
+        class="l-line-through">1.999,90 TL</div>
+        <div data-testid="listing-product-secondary-price">999,95 TL</div>''', "html.parser"))
+    sf = STOREFRONTS["modanisa_tr"]
+    page = parse_modanisa(str(soup), sf, sf.base_url + "/outlet-12.list")
+    assert (page.products[0].price, page.products[0].original_price,
+            page.products[0].discount_pct, page.products[0].currency) == (999.95, 1999.9, 50, "TL")
+
+
+@pytest.mark.parametrize("replacement", [
+    ("shipmentCountryId = '22'", "shipmentCountryId = '1'"),
+    ('data-product-display-currency="USD"', 'data-product-display-currency="EUR"'),
+])
+def test_modanisa_rejects_wrong_market(replacement):
+    html = fixture("modanisa_uae_listing.html").replace(*replacement)
+    with pytest.raises(ValueError):
+        parse_modanisa(html, STOREFRONTS["modanisa_uae"], "https://www.modanisa.com/en/flash-deals-12.list")
+
+
+def test_level_full_price_is_not_discounted_and_pagination_accumulates():
+    sf = STOREFRONTS["levelshoes_uae"]
+    page = parse_level(fixture("levelshoes_listing.html"), sf, sf.base_url + "/women/shoes?page=1")
+    assert not page.products
+    assert len(page.raw_ids) == 2
+    assert page.next_url == sf.base_url + "/women/shoes?page=2"
+
+
+def test_level_real_reduction_and_unavailable_products():
+    state = level_state()
+    items = level_listing(state)["products"]
+    items[0]["rawSalePrice"] = 2025
+    items[1]["rawSalePrice"] = 1975
+    items[1]["isNonPurchasable"] = True
+    sf = STOREFRONTS["levelshoes_uae"]
+    page = parse_level(level_html(state), sf, sf.base_url + "/women/shoes")
+    assert len(page.products) == 1
+    p = page.products[0]
+    assert (p.product_id, p.price, p.original_price, p.discount_pct) == ("855625", 2025, 4050, 50)
+    items[0]["isInStock"] = False
+    assert not parse_level(level_html(state), sf, sf.base_url + "/women/shoes").products
+
+
+@pytest.mark.parametrize("country,currency", [("sa", "AED"), ("ae", "SAR")])
+def test_level_rejects_wrong_market(country, currency):
+    state = level_state()
+    state["props"]["pageProps"]["countryCode"] = country
+    level_listing(state)["currency"] = currency
+    with pytest.raises(ValueError):
+        parse_level(level_html(state), STOREFRONTS["levelshoes_uae"], "https://www.levelshoes.com/women/shoes")
+
+
+@pytest.mark.parametrize("parser,code", [
+    (parse_modanisa, "modanisa_uae"),
+    (parse_level, "levelshoes_uae"),
+])
+def test_block_pages_are_not_silently_successful(parser, code):
+    with pytest.raises(ValueError):
+        parser("<html>Access denied</html>", STOREFRONTS[code], STOREFRONTS[code].base_url)
+
+
+@pytest.mark.parametrize("price,original", [
+    (None, 100), (0, 100), (-1, 100), (100, 100), (110, 100),
+    ("bad", 100), (float("inf"), 100), (50, float("nan")), (True, 100),
+])
+def test_invalid_prices_never_become_deals(price, original):
+    assert _http.discount_prices(price, original) is None
+
+
+def mock_client(monkeypatch, handler):
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True)
+    monkeypatch.setattr(_http.httpx, "AsyncClient", lambda **kwargs: client)
+    delays = []
+
+    async def no_delay(seconds):
+        delays.append(seconds)
+
+    monkeypatch.setattr(_http.asyncio, "sleep", no_delay)
+    return delays
+
+
+def one_listing(monkeypatch):
+    sf = replace(STOREFRONTS["levelshoes_uae"], listings=(("Women Shoes", "/women/shoes"),))
+    monkeypatch.setattr(levelshoes, "STOREFRONTS", {sf.code: sf})
+    return levelshoes.LevelShoesStore()
+
+
+def run_scrape(store, **kwargs):
+    return asyncio.run(store.scrape(store.storefronts[0].code, max_pages_per_category=5,
+                                    concurrency=1, **kwargs))
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_pagination_continues_past_low_discounts_and_stops_duplicates(monkeypatch, dry_run):
+    store = one_listing(monkeypatch)
+    first = level_state()
+    level_listing(first)["products"] = [level_listing(first)["products"][0]]
+    second = copy.deepcopy(first)
+    level_listing(second)["products"][0].update(id="new-product", rawSalePrice=2025)
+    calls = []
+
+    def handler(request):
+        calls.append(str(request.url))
+        return httpx.Response(200, text=level_html(first if len(calls) == 1 else second))
+
+    mock_client(monkeypatch, handler)
+    result = run_scrape(store, dry_run=dry_run)
+    assert len(calls) == 3
+    assert result == {"categories": 1, "products": 1, "items": 2, "dry_run": dry_run}
+    rows = db.top_discounts("levelshoes_uae")
+    assert len(rows) == (0 if dry_run else 1)
+    assert len(db.list_top_categories("levelshoes_uae")) == (0 if dry_run else 1)
+    if not dry_run:
+        assert db.search_products("levelshoes_uae", "pumps")[0]["product_id"] == "new-product"
+        assert db.products_in_category(rows[0]["category_id"])[0]["product_id"] == "new-product"
+        assert db.list_channel_candidates(35)[0]["product_id"] == "new-product"
+        assert "Level Shoes" in format_channel_caption(rows[0], "Level Shoes")
+        db.record_channel_post("levelshoes_uae", "new-product", 50, rows[0]["price"], 1)
+        assert not db.list_channel_candidates(35)
+
+
+def test_modanisa_country_form_runs_before_listing(monkeypatch):
+    calls = []
+
+    def handler(request):
+        calls.append((request.method, request.url.path, request.content))
+        body = fixture("modanisa_uae_listing.html") if request.url.path.endswith(".list") else "OK"
+        return httpx.Response(200, text=body)
+
+    mock_client(monkeypatch, handler)
+    store = store_for_storefront("modanisa_uae")
+    result = asyncio.run(store.scrape("modanisa_uae", max_pages_per_category=1, concurrency=1))
+    assert calls[:2] == [("GET", "/en/", b""),
+                         ("POST", "/en/api/change_shipping_country.php", b"shipping_country=22")]
+    assert result["products"] == 3
+    assert {p["currency"] for p in db.top_discounts("modanisa_uae")} == {"USD"}
+
+
+def test_retry_honors_server_delay_and_has_a_limit(monkeypatch):
+    store = one_listing(monkeypatch)
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(429, headers={"Retry-After": "7"})
+
+    delays = mock_client(monkeypatch, handler)
+    with pytest.raises(httpx.HTTPStatusError):
+        run_scrape(store)
+    assert len(calls) == 2
+    assert delays == [7]
+    assert not db.top_discounts("levelshoes_uae")
+
+
+def test_long_retry_after_stops_run_without_early_retry(monkeypatch):
+    store = one_listing(monkeypatch)
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(429, headers={"Retry-After": "120"})
+
+    delays = mock_client(monkeypatch, handler)
+    with pytest.raises(httpx.HTTPStatusError):
+        run_scrape(store)
+    assert len(calls) == 1
+    assert delays == []
+
+
+def test_temporary_failure_recovers_and_respects_page_cap(monkeypatch):
+    store = one_listing(monkeypatch)
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if len(calls) == 1:
+            return httpx.Response(503, headers={"Retry-After": "3"})
+        return httpx.Response(200, text=level_html(discounted_level_state()))
+
+    delays = mock_client(monkeypatch, handler)
+    result = asyncio.run(store.scrape("levelshoes_uae", max_pages_per_category=1, concurrency=1))
+    assert result["products"] == 2
+    assert len(calls) == 2
+    assert delays == [3]
+
+
+def test_pagination_never_follows_an_external_host(monkeypatch):
+    store = one_listing(monkeypatch)
+    original_parse = store.parse_page
+
+    def external_next(html, sf, url):
+        page = original_parse(html, sf, url)
+        page.next_url = "https://example.com/unexpected"
+        return page
+
+    monkeypatch.setattr(store, "parse_page", external_next)
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        return httpx.Response(200, text=level_html(discounted_level_state()))
+
+    mock_client(monkeypatch, handler)
+    with pytest.raises(ValueError, match="changed host"):
+        run_scrape(store)
+    assert len(calls) == 1
+
+
+def test_completed_page_survives_later_network_error(monkeypatch):
+    store = one_listing(monkeypatch)
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        if len(calls) > 1:
+            raise httpx.ReadTimeout("network interrupted", request=request)
+        return httpx.Response(200, text=level_html(discounted_level_state()))
+
+    mock_client(monkeypatch, handler)
+    with pytest.raises(httpx.ReadTimeout):
+        run_scrape(store)
+    assert len(db.top_discounts("levelshoes_uae")) == 2
+
+
+def test_store_picker_and_preferences_include_new_and_existing_stores():
+    from bot import _build_storefront_picker
+
+    expected = {"modanisa_tr", "modanisa_uae", "levelshoes_uae",
+                "trendyol_tr", "trendyol_uae", "shein_tr", "shein_uae"}
+    for lang in ("fa", "en"):
+        _, keyboard, _ = _build_storefront_picker(lang)
+        buttons = {b.callback_data for row in keyboard.inline_keyboard for b in row}
+        assert {"sf:" + code for code in expected} <= buttons
+    for code in expected:
+        db.set_storefront_pref(123, code)
+        assert db.get_storefront_pref(123) == code
+        assert store_for_storefront(code).code == STOREFRONTS[code].store_code
