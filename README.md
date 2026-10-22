@@ -1,7 +1,7 @@
-# Trendyol discount bot
+# discount bot
 
-Telegram bot that scrapes **every discounted product** across Trendyol's
-Turkey (TL) and UAE (AED) storefronts, Shein, and custom dynamic stores,
+Telegram bot that scrapes **every discounted product** across
+Turkey (TL) and UAE (AED) storefronts, and custom dynamic stores,
 categorises them, and serves them back through an interactive inline-button UI.
 A daily digest fires at 9am server time, and an auto-publishing firehose posts deals to a Telegram channel.
 
