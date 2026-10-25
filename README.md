@@ -101,6 +101,11 @@ You can add custom stores without writing new Python code:
 | Shein | `shein_tr` TL; `shein_uae` AED | Browser listing state |
 | Modanisa | `modanisa_tr` TL; `modanisa_uae` **USD** | Visible outlet listing prices; shipping country set per session |
 | Level Shoes | `levelshoes_uae` AED | Women's, men's and kids' footwear listing state |
+| Amazon | `amazon_ae` AED; `amazon_tr` TRY | Goldbox deal cards / embedded discount widget |
+| Cider | `cider_global` USD | Public Sale collection cards |
+| Ounass | `ounass_uae` AED | Public sale product cards |
+| Banggood | `banggood_global` USD | Browser-rendered FlashDeals cards |
+| LC Waikiki | `lcwaikiki_tr` TRY | Outlet listing cards enriched from product-detail prices |
 
 These plugins are discovered automatically and synced into SQLite on startup;
 no manual store registration or schema migration is needed. Restart the bot
@@ -118,18 +123,40 @@ completed pages if a later request fails, and retry HTTP 429/503 once only when
 the requested `Retry-After` delay is at most 60 seconds (60 seconds by default).
 Retailer blocking, rate limits and later page changes can still interrupt a run.
 
-Other requested stores were investigated on 2026-10-22 but are **not enabled**:
+Ounass and Banggood share the configured product-card parser. Ounass is
+server-rendered and uses the HTTP flow; Banggood renders its cards only in a
+real browser and uses the shared browser-rendered flow. Both require visible
+current and original prices; sale badges, coupon labels and conditional
+promotions are not treated as product discounts.
 
-- Hepsiburada, N11, Namshi, Noon, Ounass, Sivvi, Temu, DHgate and Banggood: HTTP/browser
-  probes encountered access-denied pages, protocol errors or connectivity failures
-  from this environment. Ounass initially returned products but subsequent
-  HTTP and browser checks returned a Cloudflare challenge (429), so it was not
-  enabled. Sivvi redirected to Namshi. These results do not imply
-  permanent unavailability from every deployment region.
+LC Waikiki uses the shared detail-enrichment flow: the outlet listing supplies
+product references and the product page supplies the embedded current and
+original price record. Only products with a real price reduction and stock are
+saved; listing badges or campaign text alone are ignored. Detail requests are
+bounded per listing page by the shared flow's detail limit.
+
+Amazon Turkey's public `/n` URL returned an unavailable response during the
+2026-10-25 check, but `/gp/goldbox` returned the public deal widget with
+current and basis prices. The Amazon adapter supports both the older Amazon.ae
+deal-card markup and this embedded widget format.
+
+Other requested stores were investigated on 2026-10-25 but are **not enabled**:
+
+- Hepsiburada, N11, Namshi, Noon, Sivvi, Temu, DHgate, Boyner, 6thStreet,
+  Centrepoint, Max Fashion, Brands For Less and Styli: HTTP/browser probes
+  encountered access-denied pages, protocol errors, DNS failures or empty
+  client shells from this environment. These results do not imply permanent
+  unavailability from every deployment region.
 - Morhipo redirects to Boyner, so it is not registered as an independent store.
+- Koton exposed catalog or campaign pages, but the inspected cards did not
+  expose a trustworthy original/current price pair. Its visible reductions
+  were coupon or promotion text, so they are not inferred as product
+  discounts.
 - AliExpress: a browser listing was accessible, but the inspected SKU/coupon
   prices did not provide a trustworthy original product price. No discounts are
   inferred from tracking URLs or coupon offers.
+- Pinduoduo, JD.com and Taobao did not expose a stable public discounted-product
+  listing contract in this environment. LightInTheBox returned access denied.
 
 ## Tests
 
