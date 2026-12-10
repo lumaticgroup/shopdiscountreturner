@@ -1,3 +1,4 @@
+import config as settings
 from scraper.stores._http.configured import CSSListingConfig, parse_css_listing
 from scraper.stores.banggood.storefronts import STOREFRONTS as BANGGOOD_STOREFRONTS
 from scraper.stores.ounass.storefronts import STOREFRONTS as OUNASS_STOREFRONTS
@@ -56,7 +57,8 @@ def test_configured_parser_handles_ounass_card_and_protocol_relative_image():
             page.products[0].discount_pct, page.products[0].currency) == (1200.0, 2000.0, 40, "AED")
 
 
-def test_configured_parser_extracts_banggood_id_from_product_url():
+def test_configured_parser_extracts_banggood_id_from_product_url(monkeypatch):
+    monkeypatch.setattr(settings, "MIN_DISCOUNT_PCT", 30)
     config = CSSListingConfig(
         card_selector=".flash-main .list .item[data-spm-data]",
         product_id_pattern=r"-p-(\d+)\.html",

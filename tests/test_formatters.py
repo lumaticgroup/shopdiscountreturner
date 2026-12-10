@@ -78,6 +78,15 @@ def test_format_product_list_empty_returns_msg():
     assert "هنوز" in format_product_list([], lang="fa")
 
 
+def test_format_product_list_groups_search_results_by_category():
+    products = [_p(name="First shoe", category_breadcrumb="Shoes (Sale)"),
+                _p(name="Book", category_breadcrumb="Books"),
+                _p(name="Second shoe", category_breadcrumb="Shoes (Sale)")]
+    output = format_product_list(products, lang="en", group_by_category=True)
+    assert output.count(r"Shoes \(Sale\)") == 1
+    assert output.index("First shoe") < output.index("Second shoe") < output.index("Books")
+
+
 
 def test_format_categories():
     rows = [{"name": "Fashion", "product_count": 12}, {"name": "Home & (garden)", "product_count": 3}]

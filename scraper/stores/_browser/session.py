@@ -291,12 +291,16 @@ class BrowserSession:
             raise _warm_failure("before a page could be opened", url, e) from e
         logger.info("Warming %s at %s", key, url)
         try:
-            await page.goto(url, wait_until="domcontentloaded", timeout=45000)
+            response = await page.goto(url, wait_until="domcontentloaded", timeout=45000)
+            if response and response.status in (403, 429):
+                raise EdgeBlocked(f"{url}: HTTP {response.status} while loading the storefront")
             # Give the SSR-injected globals a moment to attach.
             await page.wait_for_timeout(settle_ms)
             extracted = (
                 await page.evaluate(extract_js) if extract_js else None
             )
+        except EdgeBlocked:
+            raise
         except Exception as e:
             raise _warm_failure("while loading the warm-up page", url, e) from e
         self._pages[key] = page

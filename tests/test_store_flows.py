@@ -33,8 +33,13 @@ def isolated_runtime(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "MIN_DISCOUNT_PCT", 35)
     monkeypatch.setattr(config, "ADMIN_CHAT_IDS", set())
     monkeypatch.setattr(bot, "_last_scrape_at", {})
-    monkeypatch.setattr(bot, "_scrape_lock", asyncio.Lock())
-    monkeypatch.setattr(bot, "_channel_lock", asyncio.Lock())
+    monkeypatch.setattr(bot, "_last_blocked_at", {})
+    async def locks():
+        return asyncio.Lock(), asyncio.Lock()
+
+    scrape_lock, channel_lock = asyncio.run(locks())
+    monkeypatch.setattr(bot, "_scrape_lock", scrape_lock)
+    monkeypatch.setattr(bot, "_channel_lock", channel_lock)
     monkeypatch.setattr(asyncio, "sleep", AsyncMock())
     db.init_db()
 
@@ -50,6 +55,25 @@ def seed_deal(code, *, image=False):
     )
     db.upsert_products([product])
     return product
+
+
+def test_categories_distinguish_blocked_sources_and_hide_empty_departments(monkeypatch):
+    chat = 123
+    db.set_language_pref(chat, "en")
+    db.set_storefront_pref(chat, "trendyol_tr")
+    error = bot.EdgeBlocked("HTTP 403")
+    monkeypatch.setattr(bot, "scrape_storefront", AsyncMock(side_effect=error))
+    assert not asyncio.run(bot._scrape_with_status("trendyol_tr"))
+    text, markup, _ = bot._build_categories(chat)
+    assert "limiting access" in text
+    assert markup.inline_keyboard[0][0].callback_data == "menu:storefront"
+
+    db.set_storefront_pref(chat, "amazon_sa")
+    db.upsert_category("amazon_sa", "Empty", "empty", "Empty", 0, None)
+    seed_deal("amazon_sa")
+    _, markup, _ = bot._build_categories(chat)
+    labels = [button.text for row in markup.inline_keyboard for button in row]
+    assert "Shoes (1)" in labels and not any("Empty" in label for label in labels)
 
 
 def telegram_client():
@@ -160,6 +184,23 @@ def test_manual_publish_mode_does_not_scrape_or_post(monkeypatch):
     publish.assert_not_awaited()
 
 
+def test_startup_fetches_empty_storefronts_without_publishing(monkeypatch):
+    populated = "amazon_ae"
+    seed_deal(populated)
+    monkeypatch.setattr(config, "MAX_PAGES_PER_CATEGORY", 5)
+    scrape = AsyncMock(return_value={"products": 0})
+    publish = AsyncMock()
+    monkeypatch.setattr(bot, "scrape_storefront", scrape)
+    monkeypatch.setattr(channel, "post_qualifying_deals", publish)
+    db.set_setting("publish_mode", "auto")
+
+    asyncio.run(bot.initial_catalog_refresh_job(SimpleNamespace(bot=telegram_client())))
+
+    assert [call.args[0] for call in scrape.await_args_list] == [code for code in STOREFRONT_CODES if code != populated]
+    assert all(call.kwargs["max_pages_per_category"] == 1 for call in scrape.await_args_list)
+    publish.assert_not_awaited()
+
+
 def test_startup_registers_commands_and_scheduled_jobs(monkeypatch):
     monkeypatch.setattr(config, "TELEGRAM_BOT_TOKEN", "123456:TEST_TOKEN_ONLY")
 
@@ -169,7 +210,9 @@ def test_startup_registers_commands_and_scheduled_jobs(monkeypatch):
                     if isinstance(handler, CommandHandler) for command in handler.commands}
         assert {"start", "storefront", "categories", "discounts", "search",
                 "subscribe", "publish", "admin", "admin_login"} <= commands
-        assert {job.name for job in app.job_queue.jobs()} == {"daily_discount_digest", "auto_publish"}
+        assert {job.name for job in app.job_queue.jobs()} == {
+            "initial_catalog_refresh", "daily_discount_digest", "auto_publish",
+        }
         await app.shutdown()
 
     asyncio.run(check_application())

@@ -270,14 +270,15 @@ def count_products_in_category(category_id: int) -> int:
 
 
 def search_products(storefront: str, term: str, limit: int = 20) -> list[dict]:
-    like = f"%{term.lower()}%"
+    escaped = term.lower().replace("!", "!!").replace("%", "!%").replace("_", "!_")
+    like = f"%{escaped}%"
     with _conn() as c:
         rows = c.execute(
             """SELECT p.*, c.breadcrumb AS category_breadcrumb
                  FROM products p
                  LEFT JOIN categories c ON c.id = p.category_id
                 WHERE p.storefront = ? AND p.discount_pct > 0
-                  AND (LOWER(p.name) LIKE ? OR LOWER(p.brand) LIKE ?)
+                  AND (LOWER(p.name) LIKE ? ESCAPE '!' OR LOWER(p.brand) LIKE ? ESCAPE '!')
                 ORDER BY p.discount_pct DESC LIMIT ?""",
             (storefront, like, like, limit),
         ).fetchall()
@@ -297,6 +298,11 @@ def add_subscriber(chat_id: int) -> None:
 def remove_subscriber(chat_id: int) -> None:
     with _conn() as c:
         c.execute("DELETE FROM subscribers WHERE chat_id = ?", (chat_id,))
+
+
+def is_subscribed(chat_id: int) -> bool:
+    with _conn() as c:
+        return c.execute("SELECT 1 FROM subscribers WHERE chat_id = ?", (chat_id,)).fetchone() is not None
 
 
 def list_subscribers() -> list[dict]:
@@ -603,9 +609,15 @@ def upsert_dynamic_store(
         )
 
 
-def delete_dynamic_store(code: str) -> None:
+def delete_dynamic_store(code: str, *, updated_at: Optional[str] = None) -> bool:
     with _conn() as c:
-        c.execute("DELETE FROM dynamic_stores WHERE code = ?", (code,))
+        if updated_at is None:
+            result = c.execute("DELETE FROM dynamic_stores WHERE code = ?", (code,))
+        else:
+            result = c.execute(
+                "DELETE FROM dynamic_stores WHERE code = ? AND updated_at = ?", (code, updated_at),
+            )
+        return result.rowcount == 1
 
 
 def set_dynamic_store_enabled(code: str, enabled: bool) -> None:

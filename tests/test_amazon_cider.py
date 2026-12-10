@@ -1,3 +1,5 @@
+import pytest
+
 from scraper.stores.amazon.api import parse_listing as parse_amazon
 from scraper.stores.amazon.storefronts import STOREFRONTS as AMAZON_STOREFRONTS
 from scraper.stores.cider.api import parse_listing as parse_cider
@@ -35,14 +37,15 @@ def test_amazon_parser_maps_real_discount_card():
             product.discount_pct, product.currency) == ("B012345678", 50.0, 100.0, 50, "AED")
 
 
-def test_amazon_parser_maps_embedded_amazon_turkey_deal_widget():
+@pytest.mark.parametrize("code, currency", [("amazon_tr", "TRY"), ("amazon_sa", "SAR")])
+def test_amazon_parser_maps_embedded_deal_widget(code, currency):
     html = """
     <script>
       assets.mountWidget('slot-14', {
-        "currencyIsoCode": "TRY",
+        "currencyIsoCode": "CURRENCY",
         "productSearchResponse": {"products": [{
           "asin": "B0TR123456",
-          "title": "Example Turkey Deal",
+          "title": "Example Goldbox Deal",
           "link": "/example/dp/B0TR123456",
           "image": {"hiRes": {"baseUrl": "https://img.example/tr.jpg"}},
           "price": {"priceToPay": {"price": "500"},
@@ -50,14 +53,17 @@ def test_amazon_parser_maps_embedded_amazon_turkey_deal_widget():
         }]}
       });
     </script>
-    """
-    storefront = AMAZON_STOREFRONTS["amazon_tr"]
-    page = parse_amazon(html, storefront, "https://www.amazon.com.tr/gp/goldbox")
+    """.replace("CURRENCY", currency)
+    storefront = AMAZON_STOREFRONTS[code]
+    url = f"{storefront.base_url}/gp/goldbox"
+    page = parse_amazon(html, storefront, url)
     assert page.raw_ids == {"B0TR123456"}
     product = page.products[0]
-    assert product.url == "https://www.amazon.com.tr/example/dp/B0TR123456"
+    assert product.url == f"{storefront.base_url}/example/dp/B0TR123456"
     assert (product.price, product.original_price, product.discount_pct,
-            product.currency) == (500.0, 1000.0, 50, "TRY")
+            product.currency) == (500.0, 1000.0, 50, currency)
+    with pytest.raises(ValueError, match="currency"):
+        parse_amazon(html.replace(currency, "USD"), storefront, url)
 
 
 def test_cider_parser_maps_sale_card_and_protocol_relative_image():

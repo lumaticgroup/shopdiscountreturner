@@ -10,6 +10,14 @@ STOREFRONTS = {
         base_url="https://www.amazon.ae",
         listings=(("Today's Deals", "/gp/goldbox"),),
     ),
+    "amazon_sa": HTTPStorefront(
+        code="amazon_sa",
+        display_name="Amazon Saudi Arabia",
+        currency="SAR",
+        store_code="amazon",
+        base_url="https://www.amazon.sa",
+        listings=(("Today's Deals", "/gp/goldbox"),),
+    ),
     "amazon_tr": HTTPStorefront(
         code="amazon_tr",
         display_name="Amazon Turkey",
