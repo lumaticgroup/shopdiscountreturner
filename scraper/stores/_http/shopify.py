@@ -1,0 +1,82 @@
+"""Import stocked variants from a public Shopify collection feed."""
+
+import json
+import re
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
+
+from scraper.models import ScrapedProduct
+
+from . import HTTPListingStore, ListingPage, _get_listing, absolute_url, discount_prices
+
+
+_MARKET_CURRENCY = re.compile(r'Shopify\.currency\s*=\s*\{[^}]*"active"\s*:\s*"([A-Z]{3})"')
+_HANDLE = re.compile(r"[a-z0-9][a-z0-9-]*")
+_PAGE_SIZE = 50
+
+
+class ShopifyCollectionStore(HTTPListingStore):
+    preserve_variant_ids = False
+
+    @property
+    def storefronts(self):
+        return list(self._storefronts)
+
+    async def prepare(self, client, sf):
+        collection = urlsplit(sf.listings[0][1]).path.removesuffix("/products.json")
+        response = await _get_listing(client, urljoin(sf.base_url, collection))
+        currency = _MARKET_CURRENCY.search(response.text)
+        if response.url.host != urlsplit(sf.base_url).hostname or not currency or currency[1] != sf.currency:
+            raise ValueError(f"{sf.code}: unexpected collection market")
+
+    def parse_page(self, html, sf, url):
+        payload = json.loads(html)
+        items = payload.get("products") if isinstance(payload, dict) else None
+        if not isinstance(items, list):
+            raise ValueError(f"{sf.code}: missing Shopify collection products")
+
+        products, raw_ids = [], set()
+        for item in items:
+            if not isinstance(item, dict) or not isinstance(item.get("id"), int):
+                continue
+            product_id = str(item["id"])
+            if not self.preserve_variant_ids:
+                raw_ids.add(product_id)
+            handle, name = item.get("handle"), item.get("title")
+            if not isinstance(handle, str) or not _HANDLE.fullmatch(handle) or not name:
+                continue
+            choices = []
+            for variant in item.get("variants") or []:
+                if not isinstance(variant, dict) or not isinstance(variant.get("id"), int):
+                    continue
+                if self.preserve_variant_ids:
+                    raw_ids.add(str(variant["id"]))
+                if variant.get("available") is not True:
+                    continue
+                prices = discount_prices(variant.get("price"), variant.get("compare_at_price"))
+                if prices:
+                    choices.append((variant, prices))
+            if not choices:
+                continue
+
+            variant, (sale, original, pct) = max(choices, key=lambda choice: (choice[1][2], -choice[1][0]))
+            if self.preserve_variant_ids:
+                product_id = str(variant["id"])
+            variant_name = variant.get("title")
+            if variant_name and variant_name != "Default Title":
+                name = f"{name} · {variant_name}"
+            image = variant.get("featured_image") or next(iter(item.get("images") or []), None)
+            products.append(ScrapedProduct(
+                product_id=product_id, storefront=sf.code, name=name[:200],
+                url=f"{sf.base_url}/products/{handle}?variant={variant['id']}",
+                brand=item.get("vendor"), price=sale, original_price=original, discount_pct=pct,
+                image_url=absolute_url(image.get("src") if isinstance(image, dict) else None, sf.base_url),
+                currency=sf.currency,
+            ))
+
+        location = urlsplit(url)
+        page = int(parse_qs(location.query).get("page", ["1"])[0])
+        next_url = None
+        if len(items) == _PAGE_SIZE:
+            query = urlencode({"limit": _PAGE_SIZE, "page": page + 1})
+            next_url = location._replace(query=query).geturl()
+        return ListingPage(products, raw_ids, next_url)
