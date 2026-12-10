@@ -25,6 +25,7 @@ from .sqlite_backend import (
     list_channel_candidates,
     list_child_categories,
     list_dynamic_stores,
+    is_subscribed,
     list_subscribers,
     list_top_categories,
     products_in_category,
@@ -67,6 +68,7 @@ __all__ = [
     # subscribers / prefs
     "add_subscriber",
     "remove_subscriber",
+    "is_subscribed",
     "list_subscribers",
     "get_storefront_pref",
     "set_storefront_pref",

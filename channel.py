@@ -16,7 +16,7 @@ from telegram.error import BadRequest, Forbidden
 import config
 import db
 from formatters import format_channel_caption
-from scraper.stores import store_for_storefront
+from scraper.stores import STOREFRONTS, store_for_storefront
 
 logger = logging.getLogger("channel")
 
@@ -38,6 +38,10 @@ def _is_permanent_channel_error(err: Exception) -> bool:
     return False
 
 
+def pending_deals(min_discount_pct: int) -> list[dict]:
+    return [row for row in db.list_channel_candidates(min_discount_pct) if row["storefront"] in STOREFRONTS]
+
+
 async def post_qualifying_deals(bot: Bot) -> int:
     """
     Post every qualifying product to the configured channel. Returns the
@@ -47,7 +51,7 @@ async def post_qualifying_deals(bot: Bot) -> int:
         logger.info("TELEGRAM_CHANNEL_ID not set — skipping channel firehose")
         return 0
 
-    candidates = db.list_channel_candidates(config.CHANNEL_MIN_DISCOUNT_PCT)
+    candidates = pending_deals(config.CHANNEL_MIN_DISCOUNT_PCT)
     if not candidates:
         logger.info("No qualifying candidates for channel")
         return 0
@@ -59,7 +63,8 @@ async def post_qualifying_deals(bot: Bot) -> int:
             store = store_for_storefront(row["storefront"])
             store_name = store.display_name
         except ValueError:
-            store_name = row["storefront"]
+            # The store may have been disabled while the queue was sending.
+            continue
 
         caption = format_channel_caption(row, store_name)
         image = row.get("image_url")

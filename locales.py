@@ -38,7 +38,7 @@ STRINGS: dict[str, dict[str, str]] = {
     },
     "btn_outlet": {
         "fa": "🏷 حراج و اوت‌لت",
-        "en": "🍾 Outlet",
+        "en": "🏷 Outlet",
     },
     "btn_categories": {
         "fa": "📁 دسته‌بندی‌ها",
@@ -204,6 +204,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "fa": "هنوز دسته‌بندی‌ای بارگذاری نشده است\\.",
         "en": "No categories available yet\\.",
     },
+    "uncategorized_deals": {
+        "fa": "سایر کالاها",
+        "en": "Other products",
+    },
     "category_no_products": {
         "fa": "در حال حاضر کالای تخفیف‌داری در دسته *{title}* موجود نیست\\.",
         "en": "No discounted products in *{title}* yet\\.",
@@ -225,8 +229,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "en": "✅ Unsubscribed from the daily digest\\.",
     },
     "daily_digest_header": {
-        "fa": "🌅 *گزارش برترین تخفیف‌های امروز* ({storefront})\n\n",
-        "en": "🌅 *Today's Top Deals Digest* ({storefront})\n\n",
+        "fa": "🌅 گزارش روزانه تخفیف‌ها · {storefront}",
+        "en": "🌅 Daily deals digest · {storefront}",
     },
 
     # -------------------------------------------------------------
@@ -249,8 +253,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "en": "🔥 *\\-{pct}%*",
     },
     "top_deals_header": {
-        "fa": "برترین تخفیف‌های امروز ({storefront})",
-        "en": "Top discounts today ({storefront})",
+        "fa": "برترین تخفیف‌ها · {storefront}",
+        "en": "Top deals · {storefront}",
     },
     "outlet_deals_header": {
         "fa": "حراجی‌ها و کالاهای اوت‌لت ({storefront})",
@@ -279,24 +283,24 @@ STRINGS: dict[str, dict[str, str]] = {
         "en": "🏬 Manage Stores",
     },
     "btn_admin_add_guide": {
-        "fa": "➕ راهنمای افزودن فروشگاه",
+        "fa": "➕ راهنمای افزودن",
         "en": "➕ Add Store Guide",
     },
     "btn_admin_scrape_all": {
-        "fa": "⚡ دریافت تخفیف همه فروشگاه‌ها",
-        "en": "⚡ Scrape All",
+        "fa": "⚡ تازه‌سازی همه",
+        "en": "⚡ Refresh all",
     },
     "btn_admin_reload": {
-        "fa": "🔄 بارگذاری مجدد رجیستری",
-        "en": "🔄 Reload Registry",
+        "fa": "🔄 بارگذاری مجدد",
+        "en": "🔄 Reload stores",
     },
     "btn_admin_publishing": {
-        "fa": "📢 تنظیمات انتشار کانال",
-        "en": "📢 Publishing Menu",
+        "fa": "📢 انتشار کانال",
+        "en": "📢 Publishing",
     },
     "btn_admin_templates": {
-        "fa": "📋 قالب‌های تنظیمات JSON",
-        "en": "📋 Config Templates",
+        "fa": "📋 قالب‌های JSON",
+        "en": "📋 JSON templates",
     },
     "btn_admin_back_stores": {
         "fa": "↩ بازگشت به فروشگاه‌ها",
@@ -365,13 +369,13 @@ STRINGS: dict[str, dict[str, str]] = {
     "pub_menu_body": {
         "fa": (
             "وضعیت انتشار: {header}\n\n"
-            "*دستی* — تا زمانی که روی *انتشار فوری* نزنید، پستی در کانال ارسال نمی‌شود\\.\n"
+            "*دستی* — ارسال‌های خودکار جدید متوقف‌اند؛ می‌توانید از *انتشار فوری* استفاده کنید\\.\n"
             "*خودکار* — ربات هر {interval} دقیقه فروشگاه‌ها را بررسی و تخفیف‌های ویژه جدید را در کانال ارسال می‌کند\\.\n\n"
             "می‌توانید در هر دو حالت برای ارسال فوری روی *انتشار فوری* بزنید\\."
         ),
         "en": (
             "Publishing mode: {header}\n\n"
-            "*Manual* — nothing is posted to the channel until you tap *Publish now*\\.\n"
+            "*Manual* — new automatic runs are paused\\. Use *Publish now* for manual delivery\\.\n"
             "*Automatic* — every {interval} minutes the bot refreshes every storefront and posts the latest qualifying deals to the channel\\.\n\n"
             "Tap *Publish now* to drain the queue immediately in either mode\\."
         ),
@@ -413,8 +417,8 @@ STRINGS: dict[str, dict[str, str]] = {
 
     # Customer View Preview
     "customer_view_preview_text": {
-        "fa": "👁 *پیش‌نمایش منوی تخفیف‌های مشتریان*\nفروشگاه: *{storefront}*\n\nاین دقیقاً همان نمایی است که خریداران در ربات مشاهده می‌کنند\\.",
-        "en": "👁 *Customer Deals View Preview*\nStorefront: *{storefront}*\n\nThis is the exact deals menu regular customers see in the bot\\.",
+        "fa": "👁 *پیش‌نمایش منوی تخفیف‌های مشتریان*\nفروشگاه: *{storefront}*",
+        "en": "👁 *Customer Deals View Preview*\nStorefront: *{storefront}*",
     },
 
     # Dynamic Stores Management
@@ -431,8 +435,8 @@ STRINGS: dict[str, dict[str, str]] = {
         "en": "Usage: `/addstore <JSON>`\n\nSend the complete JSON configuration object for the dynamic store\\.\nUse `/sample_store` to view templates\\.",
     },
     "store_saved_success": {
-        "fa": "✅ فروشگاه *{code}* با موفقیت ذخیره و در سیستم بارگذاری شد\\!",
-        "en": "✅ Store *{code}* saved and loaded into scraper registry\\!",
+        "fa": "✅ فروشگاه *{code}* ذخیره شد\\!",
+        "en": "✅ Store *{code}* saved\\!",
     },
     "delstore_usage": {
         "fa": "نحوه استفاده: `/delstore <کد_فروشگاه>`",
@@ -447,6 +451,343 @@ STRINGS: dict[str, dict[str, str]] = {
         "en": "🗑 Store *{code}* deleted from dynamic stores\\.",
     },
 
+    # Plain-text copy for interactive states. Escape it when rendering MarkdownV2.
+    "admin_callback_denied": {
+        "fa": "این دکمه فقط برای مدیران فعال است.",
+        "en": "This button is available to admins only.",
+    },
+    "stale_message": {
+        "fa": "این پیام دیگر در دسترس نیست. برای ادامه /start را بزنید.",
+        "en": "This message is unavailable. Use /start to continue.",
+    },
+    "admin_managed_access": {
+        "fa": "دسترسی مدیریت شما در تنظیمات ربات تعریف شده است.",
+        "en": "Your admin access is managed in the bot configuration.",
+    },
+    "stale_button": {
+        "fa": "این دکمه دیگر فعال نیست. از منوی اصلی ادامه دهید.",
+        "en": "This button is no longer active. Continue from Home.",
+    },
+    "btn_home": {
+        "fa": "🏠 منوی اصلی",
+        "en": "🏠 Home",
+    },
+    "btn_settings": {
+        "fa": "⚙️ تنظیمات",
+        "en": "⚙️ Settings",
+    },
+    "btn_digest": {
+        "fa": "🔔 گزارش روزانه",
+        "en": "🔔 Daily digest",
+    },
+    "btn_cancel": {
+        "fa": "انصراف",
+        "en": "Cancel",
+    },
+    "btn_search_again": {
+        "fa": "🔍 جستجوی دوباره",
+        "en": "🔍 Search again",
+    },
+    "btn_retry": {
+        "fa": "🔄 تلاش دوباره",
+        "en": "🔄 Try again",
+    },
+    "btn_digest_on": {
+        "fa": "فعال‌کردن گزارش",
+        "en": "Turn on digest",
+    },
+    "btn_digest_off": {
+        "fa": "غیرفعال‌کردن گزارش",
+        "en": "Turn off digest",
+    },
+    "settings_title": {
+        "fa": "تنظیمات",
+        "en": "Settings",
+    },
+    "search_prompt": {
+        "fa": "نام کالا یا برند را در پیام بعدی بفرستید. مثال: کفش یا Zara",
+        "en": "Send a product or brand name. For example, shoes or Zara.",
+    },
+    "search_group_hint": {
+        "fa": "در پاسخ به همین پیام، نام کالا یا برند را بفرستید.",
+        "en": "Reply to this message with a product or brand name.",
+    },
+    "search_expired": {
+        "fa": "زمان جستجو تمام شد. برای ادامه، دوباره جستجو را بزنید.",
+        "en": "This search expired. Tap Search again to continue.",
+    },
+    "search_too_long": {
+        "fa": "برای جستجو، نام کوتاه‌تری بفرستید (حداکثر ۱۲۰ نویسه).",
+        "en": "Use a shorter search term (up to 120 characters).",
+    },
+    "search_query_heading": {
+        "fa": "نتایج جستجو برای «{term}»",
+        "en": "Search results for “{term}”",
+    },
+    "search_no_match": {
+        "fa": "کالایی برای «{term}» پیدا نشد. نام کوتاه‌تری امتحان کنید یا فروشگاه را تغییر دهید.",
+        "en": "No deals matched “{term}”. Try a shorter name or switch stores.",
+    },
+    "category_position": {
+        "fa": "صفحه {page} از {total}",
+        "en": "Page {page} of {total}",
+    },
+    "category_stale": {
+        "fa": "این دسته برای فروشگاه فعلی در دسترس نیست. یک دسته دیگر را انتخاب کنید.",
+        "en": "This category is unavailable for your current store. Choose another category.",
+    },
+    "storefront_unavailable": {
+        "fa": "این فروشگاه دیگر در دسترس نیست. فروشگاه دیگری را انتخاب کنید.",
+        "en": "This storefront is unavailable. Choose another store.",
+    },
+    "refresh_queued": {
+        "fa": "در صف به‌روزرسانی {store_name}…",
+        "en": "Waiting to refresh {store_name}…",
+    },
+    "refresh_active": {
+        "fa": "در حال به‌روزرسانی تخفیف‌های {store_name}…",
+        "en": "Refreshing deals from {store_name}…",
+    },
+    "refresh_cached": {
+        "fa": "تخفیف‌های ذخیره‌شده برای {store_name} · به‌روزرسانی {seconds} ثانیه پیش",
+        "en": "Saved deals for {store_name} · refreshed {seconds}s ago",
+    },
+    "refresh_fresh": {
+        "fa": "به‌روزرسانی {store_name} پایان یافت.",
+        "en": "Refresh finished for {store_name}.",
+    },
+    "refresh_saved": {
+        "fa": "به‌روزرسانی {store_name} انجام نشد. تخفیف‌های ذخیره‌شده را می‌بینید.",
+        "en": "Couldn’t refresh {store_name}. Showing saved deals.",
+    },
+    "refresh_failed_empty": {
+        "fa": "به‌روزرسانی {store_name} انجام نشد و تخفیف ذخیره‌شده‌ای در دسترس نیست.",
+        "en": "Couldn’t refresh {store_name}, and there are no saved deals to show.",
+    },
+    "refresh_source_blocked": {
+        "fa": "سایت {store_name} فعلاً دسترسی بات به قیمت‌ها را محدود کرده است. می‌توانید یک فروشگاه دیگر انتخاب کنید.",
+        "en": "{store_name} is currently limiting access to its prices. You can choose another store.",
+    },
+    "refresh_no_deals": {
+        "fa": "برای این فروشگاه تخفیفی پیدا نشد. فروشگاه دیگری را امتحان کنید.",
+        "en": "No deals found for this store. Try another storefront.",
+    },
+    "digest_schedule": {
+        "fa": "ارسال روزانه ساعت {time} ({zone}) برای فروشگاه فعال شما.",
+        "en": "Sent daily at {time} ({zone}) for your active storefront.",
+    },
+    "digest_on": {
+        "fa": "گزارش روزانه روشن است.",
+        "en": "Daily digest is on.",
+    },
+    "digest_off": {
+        "fa": "گزارش روزانه خاموش است.",
+        "en": "Daily digest is off.",
+    },
+    "admin_mode_auto": {
+        "fa": "خودکار",
+        "en": "Automatic",
+    },
+    "admin_mode_manual": {
+        "fa": "دستی",
+        "en": "Manual",
+    },
+    "admin_store_enabled": {
+        "fa": "🟢 فعال",
+        "en": "🟢 Enabled",
+    },
+    "admin_store_disabled": {
+        "fa": "🔴 غیرفعال",
+        "en": "🔴 Disabled",
+    },
+    "admin_store_summary": {
+        "fa": "وضعیت: {status}\nشناسه: {code}\nنوع اتصال: {flow}\nشناسه ویترین: {storefront}\nارز: {currency}\nنشانی: {url}",
+        "en": "Status: {status}\nCode: {code}\nConnection: {flow}\nStorefront code: {storefront}\nCurrency: {currency}\nURL: {url}",
+    },
+    "store_delete_prompt": {
+        "fa": "فروشگاه «{name}» ({code}) حذف شود؟ پس از حذف، ربات دیگر این فروشگاه را به‌روزرسانی نمی‌کند.",
+        "en": "Delete “{name}” ({code})? The bot will stop refreshing this storefront.",
+    },
+    "btn_confirm_delete": {
+        "fa": "بله، حذف شود",
+        "en": "Yes, delete store",
+    },
+    "store_delete_expired": {
+        "fa": "تأیید حذف منقضی شده یا تنظیمات فروشگاه تغییر کرده است. برای حذف، دوباره اقدام کنید.",
+        "en": "The confirmation expired or the store changed. Start deletion again if needed.",
+    },
+    "store_invalid_details": {
+        "fa": "نام فروشگاه، ارز و نشانی معتبر با http یا https وارد کنید.",
+        "en": "Provide a display name, currency code, and valid http or https base URL.",
+    },
+    "store_invalid_id": {
+        "fa": "شناسه فروشگاه و ویترین باید کوتاه و شامل حروف انگلیسی، عدد، خط تیره یا زیرخط باشند.",
+        "en": "Use short store and storefront codes with letters, numbers, hyphens, or underscores.",
+    },
+    "store_conflicting_id": {
+        "fa": "این شناسه برای فروشگاه یا ویترین دیگری استفاده می‌شود. شناسه دیگری انتخاب کنید.",
+        "en": "This code belongs to another store or storefront. Choose a different code.",
+    },
+    "store_invalid_payload": {
+        "fa": "تنظیمات باید یک شیء JSON باشند. از یکی از قالب‌ها شروع کنید.",
+        "en": "Send one JSON object. Start from a config template.",
+    },
+    "store_invalid_json": {
+        "fa": "JSON در سطر {line}، ستون {column} معتبر نیست. متن را اصلاح و دوباره ارسال کنید.",
+        "en": "Invalid JSON at line {line}, column {column}. Correct the input and resend it.",
+    },
+    "store_missing_fields": {
+        "fa": "این فیلدهای الزامی را اضافه کنید: {fields}",
+        "en": "Add these required fields: {fields}",
+    },
+    "store_invalid_flow": {
+        "fa": "مقدار flow_type باید api یا header باشد.",
+        "en": "Set flow_type to api or header.",
+    },
+    "store_invalid_config": {
+        "fa": "در config، یک نشانی list_url و یک شیء fields با فیلدهای نام، شناسه و نشانی کالا وارد کنید.",
+        "en": "In config, enter a list_url and a fields object with name, product_id, and url mappings.",
+    },
+    "store_add_guide": {
+        "fa": "افزودن یا ویرایش فروشگاه پویا\n\nقالب متناسب را باز کنید و مقادیر نمونه را جایگزین کنید. سپس آن را بعد از /addstore بفرستید. ارسال با همان شناسه، فروشگاه موجود را ویرایش می‌کند.",
+        "en": "Add or edit a dynamic store\n\nOpen a config template and replace the example values. Send it after /addstore. Reusing an existing code updates that store.",
+    },
+    "store_templates_intro": {
+        "fa": "قالب دلخواه را کپی و مقادیر آن را جایگزین کنید. سپس آن را بعد از /addstore بفرستید.",
+        "en": "Copy a template and replace its example values. Send it after /addstore.",
+    },
+    "scrape_all_busy": {
+        "fa": "به‌روزرسانی همه فروشگاه‌ها در حال انجام است.",
+        "en": "An all-store refresh is already running.",
+    },
+    "scrape_all_progress": {
+        "fa": "در حال به‌روزرسانی {count} ویترین…",
+        "en": "Refreshing {count} storefronts…",
+    },
+    "scrape_all_result": {
+        "fa": "به‌روزرسانی پایان یافت. موفق: {ok} · ناموفق: {failed}",
+        "en": "Refresh finished. Succeeded: {ok} · Failed: {failed}",
+    },
+    "pub_no_channel": {
+        "fa": "کانال انتشار تنظیم نشده است.",
+        "en": "No publishing channel is configured.",
+    },
+    "pub_none_pending": {
+        "fa": "تخفیف جدیدی با حداقل {pct}٪ برای ارسال وجود ندارد.",
+        "en": "No new deals meet the {pct}% publishing threshold.",
+    },
+    "pub_result": {
+        "fa": "ارسال شد: {posted} · در صف: {pending}",
+        "en": "Posted: {posted} · Still pending: {pending}",
+    },
+    "pub_outcome_failed": {
+        "fa": "ارسال به کانال انجام نشد. دسترسی ربات به کانال را بررسی کنید و دوباره تلاش کنید.",
+        "en": "Couldn’t post to the channel. Check the bot’s channel access and try again.",
+    },
+    "admin_login_disabled": {
+        "fa": "ورود با رمز غیرفعال است. از مدیر ربات بخواهید دسترسی شما را تنظیم کند.",
+        "en": "Password login is disabled. Ask the bot owner to configure your access.",
+    },
+    "link_open_store": {
+        "fa": "مشاهده در {store}",
+        "en": "View at {store}",
+    },
+    "store_invalid_enabled": {
+        "fa": "برای enabled مقدار true یا false وارد کنید.",
+        "en": "Set enabled to true or false.",
+    },
+    "store_invalid_mapping": {
+        "fa": "مسیرهای JSON و تنظیمات را بررسی کنید. قالب نمونه را باز کنید و دوباره تلاش کنید.",
+        "en": "Check the JSON paths and settings. Open a template and try again.",
+    },
+    "unknown_product": {
+        "fa": "کالای بی‌نام",
+        "en": "Unnamed product",
+    },
+    "price_unavailable": {
+        "fa": "قیمت در دسترس نیست",
+        "en": "Price unavailable",
+    },
+    "sf_amazon_ae": {
+        "fa": "آمازون امارات (درهم AED)",
+        "en": "Amazon UAE (AED)",
+    },
+    "sf_amazon_sa": {
+        "fa": "آمازون عربستان (ریال SAR)",
+        "en": "Amazon Saudi Arabia (SAR)",
+    },
+    "sf_nike_uae": {
+        "fa": "نایکی امارات (درهم AED)",
+        "en": "Nike UAE (AED)",
+    },
+    "sf_decathlon_uae": {
+        "fa": "دکاتلون امارات (درهم AED)",
+        "en": "Decathlon UAE (AED)",
+    },
+    "sf_virgin_uae": {
+        "fa": "ویرجین مگاستور امارات (درهم AED)",
+        "en": "Virgin Megastore UAE (AED)",
+    },
+    "sf_puma_uae": {
+        "fa": "پوما امارات (درهم AED)",
+        "en": "PUMA UAE (AED)",
+    },
+    "sf_mumzworld_uae": {
+        "fa": "مامزورلد امارات (درهم AED)",
+        "en": "Mumzworld UAE (AED)",
+    },
+    "sf_elctoys_uae": {
+        "fa": "فروشگاه اسباب‌بازی ELC امارات (درهم AED)",
+        "en": "ELC Toys UAE (AED)",
+    },
+    "sf_clearance_uae": {
+        "fa": "کلیرنس امارات (درهم AED)",
+        "en": "Clearance.ae UAE (AED)",
+    },
+    "sf_faces_uae": {
+        "fa": "فیسز امارات (درهم AED)",
+        "en": "Faces UAE (AED)",
+    },
+    "sf_squatwolf_uae": {
+        "fa": "اسکوات‌ولف امارات (درهم AED)",
+        "en": "SQUATWOLF UAE (AED)",
+    },
+    "sf_underarmour_uae": {
+        "fa": "آندر آرمور امارات (درهم AED)",
+        "en": "Under Armour UAE (AED)",
+    },
+    "sf_underarmour_sa": {
+        "fa": "آندر آرمور عربستان (ریال SAR)",
+        "en": "Under Armour Saudi Arabia (SAR)",
+    },
+    "sf_jashanmal_uae": {
+        "fa": "جشن‌مال امارات (درهم AED)",
+        "en": "Jashanmal UAE (AED)",
+    },
+    "sf_toycorner_uae": {
+        "fa": "توی کورنر امارات (درهم AED)",
+        "en": "Toy Corner UAE (AED)",
+    },
+    "sf_amazon_tr": {
+        "fa": "آمازون ترکیه (لیر TRY)",
+        "en": "Amazon Turkey (TRY)",
+    },
+    "sf_cider_global": {
+        "fa": "سایدر جهانی (دلار USD)",
+        "en": "Cider Global (USD)",
+    },
+    "sf_ounass_uae": {
+        "fa": "اوناس امارات (درهم AED)",
+        "en": "Ounass UAE (AED)",
+    },
+    "sf_banggood_global": {
+        "fa": "بنگ‌گود جهانی (دلار USD)",
+        "en": "Banggood Global (USD)",
+    },
+    "sf_lcwaikiki_tr": {
+        "fa": "ال‌سی وایکیکی ترکیه (لیر TRY)",
+        "en": "LC Waikiki Turkey (TRY)",
+    },
 }
 
 

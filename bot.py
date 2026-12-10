@@ -6,7 +6,7 @@ Telegram bot. Owns:
   - in-bot admin panel (dynamic store CRUD, scraper reload, channel publishing)
   - inline-button callbacks (menu, category tree, pagination, storefront,
     publishing mode, admin store management)
-  - daily digest job (9am server local time by default)
+  - daily digest job (09:00 UTC by default)
   - auto-publish job: every AUTO_PUBLISH_INTERVAL_MINUTES it refreshes
     every storefront and drains the channel queue, but only when the admin
     has set publish_mode='auto'
@@ -14,31 +14,42 @@ Telegram bot. Owns:
     stampede a fresh refresh
 """
 
+from __future__ import annotations
+
 import asyncio
+import hashlib
 import hmac
 import json
 import logging
+import re
+import secrets
 import time
-from datetime import time as dt_time
-from typing import Optional
+from datetime import time as dt_time, timezone
+from typing import Iterable
+from urllib.parse import urlsplit
 
+from jsonpath_ng.exceptions import JSONPathError
+from httpx import HTTPStatusError
 from telegram import (
+    InaccessibleMessage,
     InlineKeyboardButton,
     InlineKeyboardMarkup,
     Update,
 )
-from telegram.constants import ParseMode
+from telegram.constants import ChatType, ParseMode
+from telegram.error import BadRequest
 from telegram.ext import (
     Application,
     CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
+    MessageHandler,
+    filters,
 )
 
 import channel
 import config
 import db
-import formatters
 from formatters import (
     escape_md_v2,
     format_product_list,
@@ -46,23 +57,32 @@ from formatters import (
 import locales
 from locales import t, DEFAULT_LANGUAGE
 from scraper import scrape_storefront
+from scraper.stores._browser import EdgeBlocked
+from scraper.stores._generic.api import GenericAPIStore
+from scraper.stores._generic.header import GenericHeaderStore
 from scraper.stores import (
     LEGACY_STOREFRONT_CODES,
     STOREFRONTS,
+    _STATIC_CODES,
+    _STATIC_STOREFRONTS,
     get_storefront,
     refresh_dynamic_stores,
-    store_for_storefront,
 )
 
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
+logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger("bot")
 
 # Serializes scrape requests per process.
 _scrape_lock = asyncio.Lock()
 _last_scrape_at: dict[str, float] = {}
+_last_blocked_at: dict[str, float] = {}
+_scrape_all_running = False
+_SEARCH_TIMEOUT = 300
+_DELETE_TIMEOUT = 300
 
 # Channel posting lock: avoids concurrent drains.
 _channel_lock = asyncio.Lock()
@@ -74,6 +94,8 @@ def _spawn_channel_firehose(bot) -> None:
         return
     async def _run():
         async with _channel_lock:
+            if _publish_mode() != "auto":
+                return
             try:
                 await channel.post_qualifying_deals(bot)
             except Exception:
@@ -85,15 +107,10 @@ def _spawn_channel_firehose(bot) -> None:
 # ---------- storefront, language + role helpers ----------
 
 def _user_storefront(chat_id: int) -> str:
-    try:
-        pref = db.get_storefront_pref(chat_id)
-    except Exception:
-        return config.DEFAULT_STOREFRONT
-    # Prefs can outlive their storefront (store removed/disabled) — fall
-    # back rather than erroring every command for that user.
-    if pref not in STOREFRONTS:
-        return config.DEFAULT_STOREFRONT
-    return pref
+    default = config.DEFAULT_STOREFRONT if config.DEFAULT_STOREFRONT in STOREFRONTS else next(iter(STOREFRONTS))
+    pref = db.get_storefront_pref(chat_id)
+    # Prefs can outlive disabled or deleted storefronts.
+    return pref if pref in STOREFRONTS else default
 
 
 def _user_lang(chat_id: int) -> str:
@@ -136,65 +153,77 @@ def _set_publish_mode(mode: str) -> None:
 
 # ---------- keyboards & menus ----------
 
-def _language_keyboard() -> InlineKeyboardMarkup:
-    """Language selection keyboard."""
-    return InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton("🇮🇷 فارسی", callback_data="lang:fa"),
-            InlineKeyboardButton("🇬🇧 English", callback_data="lang:en"),
-        ]
-    ])
+def _button(key: str, action: str, lang: str) -> InlineKeyboardButton:
+    return InlineKeyboardButton(t(key, lang), callback_data=action)
 
 
-def _customer_keyboard(is_admin: bool = False, lang: str = "fa") -> InlineKeyboardMarkup:
-    """Clean menu for regular customers (deals browsing only). Includes admin switch if authenticated."""
+def _home_row(lang: str) -> list[InlineKeyboardButton]:
+    return [_button("btn_home", "menu:home", lang)]
+
+
+def _route_data(prefix: str, value: str) -> str:
+    data = f"{prefix}:{value}"
+    if len(data.encode()) <= 64:
+        return data
+    # Older stores may have codes longer than Telegram's callback data limit.
+    digest = hashlib.sha256(value.encode()).hexdigest()[:32]
+    return f"{prefix}:~{digest}"
+
+
+def _route_value(prefix: str, value: str, candidates: Iterable[str]) -> str:
+    if value.startswith("~"):
+        data = f"{prefix}:{value}"
+        return next((code for code in candidates if _route_data(prefix, code) == data), value)
+    return value
+
+
+def _text(key: str, lang: str, **kwargs) -> str:
+    """Render a plain-text translation as MarkdownV2."""
+    return escape_md_v2(t(key, lang, **kwargs))
+
+
+def _language_keyboard(lang: str | None = None) -> InlineKeyboardMarkup:
+    rows = [[_button("btn_lang_fa", "lang:fa", "fa"), _button("btn_lang_en", "lang:en", "en")]]
+    if lang:
+        rows.append(_home_row(lang))
+    return InlineKeyboardMarkup(rows)
+
+
+def _customer_keyboard(
+    is_admin: bool = False, lang: str = "fa", *, admin_preview: bool = False,
+) -> InlineKeyboardMarkup:
     rows = [
-        [
-            InlineKeyboardButton(t("btn_top_deals", lang), callback_data="menu:top"),
-            InlineKeyboardButton(t("btn_outlet", lang), callback_data="menu:outlet"),
-        ],
-        [
-            InlineKeyboardButton(t("btn_categories", lang), callback_data="menu:categories"),
-            InlineKeyboardButton(t("btn_search", lang), callback_data="menu:search"),
-        ],
-        [
-            InlineKeyboardButton(t("btn_storefront", lang), callback_data="menu:storefront"),
-            InlineKeyboardButton(t("btn_refresh_deals", lang), callback_data="menu:discounts"),
-        ],
-        [
-            InlineKeyboardButton(t("btn_language", lang), callback_data="menu:language"),
-        ],
+        [_button("btn_top_deals", "menu:top", lang), _button("btn_search", "menu:search", lang)],
+        [_button("btn_categories", "menu:categories", lang), _button("btn_outlet", "menu:outlet", lang)],
+        [_button("btn_storefront", "menu:storefront", lang), _button("btn_settings", "menu:settings", lang)],
     ]
     if is_admin:
-        rows.append([
-            InlineKeyboardButton(t("btn_switch_admin", lang), callback_data="admin:menu"),
-        ])
+        key = "btn_back_admin" if admin_preview else "btn_switch_admin"
+        rows.append([_button(key, "admin:menu", lang)])
     return InlineKeyboardMarkup(rows)
 
 
-def _admin_customer_keyboard(lang: str = "fa") -> InlineKeyboardMarkup:
-    """Deals browsing menu with a quick return button for administrators."""
-    rows = [
-        [
-            InlineKeyboardButton(t("btn_top_deals", lang), callback_data="menu:top"),
-            InlineKeyboardButton(t("btn_outlet", lang), callback_data="menu:outlet"),
-        ],
-        [
-            InlineKeyboardButton(t("btn_categories", lang), callback_data="menu:categories"),
-            InlineKeyboardButton(t("btn_search", lang), callback_data="menu:search"),
-        ],
-        [
-            InlineKeyboardButton(t("btn_storefront", lang), callback_data="menu:storefront"),
-            InlineKeyboardButton(t("btn_refresh_deals", lang), callback_data="menu:discounts"),
-        ],
-        [
-            InlineKeyboardButton(t("btn_language", lang), callback_data="menu:language"),
-        ],
-        [
-            InlineKeyboardButton(t("btn_back_admin", lang), callback_data="admin:menu"),
-        ],
+def _home_content(chat_id: int, first_name: str | None, notice: str = ""):
+    lang = _user_lang(chat_id)
+    name = first_name or ("خریدار" if lang == "fa" else "Shopper")
+    storefront = _storefront_display(_user_storefront(chat_id), lang)
+    lines = [
+        t("welcome_header", lang, name=escape_md_v2(name)),
+        t("storefront_label", lang, storefront=escape_md_v2(storefront)),
     ]
-    return InlineKeyboardMarkup(rows)
+    if notice:
+        lines.insert(0, notice + "\n")
+    return "\n".join(lines), _customer_keyboard(_is_admin(chat_id), lang), ParseMode.MARKDOWN_V2
+
+
+async def _edit(query, text, markup=None, mode=ParseMode.MARKDOWN_V2):
+    try:
+        await query.edit_message_text(
+            text, reply_markup=markup, parse_mode=mode, disable_web_page_preview=True,
+        )
+    except BadRequest as exc:
+        if "message is not modified" not in str(exc).lower():
+            raise
 
 
 # ---------- admin in-bot menu builders ----------
@@ -210,7 +239,7 @@ def _admin_menu_text_and_markup(lang: str = "fa") -> tuple[str, InlineKeyboardMa
         lang,
         enabled=enabled_count,
         total=total_count,
-        mode=mode.title(),
+        mode=t(f"admin_mode_{mode}", lang),
     )
     kb = InlineKeyboardMarkup([
         [
@@ -244,9 +273,9 @@ def _build_stores_list_keyboard(lang: str = "fa") -> tuple[str, InlineKeyboardMa
 
     rows: list[list[InlineKeyboardButton]] = []
     for s in stores:
-        status_icon = "🟢" if s.get("enabled", 1) else "🔴"
-        label = f"{status_icon} {s['display_name']} ({s['code']})"
-        rows.append([InlineKeyboardButton(label, callback_data=f"admin:store:{s['code']}")])
+        status = t("admin_store_enabled" if s.get("enabled", 1) else "admin_store_disabled", lang)
+        label = f"{s['display_name']} · {status}"
+        rows.append([InlineKeyboardButton(label, callback_data=_route_data("admin:store", s["code"]))])
 
     rows.append([
         InlineKeyboardButton(t("btn_admin_add_guide", lang), callback_data="admin:add_guide"),
@@ -259,51 +288,38 @@ def _build_stores_list_keyboard(lang: str = "fa") -> tuple[str, InlineKeyboardMa
 
 
 
-def _build_store_detail(code: str, lang: str = "fa") -> tuple[str, InlineKeyboardMarkup, ParseMode]:
+def _build_store_detail(code: str, lang: str = "fa"):
     store = db.get_dynamic_store(code)
+    back = [_button("btn_admin_back_stores", "admin:stores", lang)]
     if not store:
         return (
-            "Store not found\\.",
-            InlineKeyboardMarkup([[InlineKeyboardButton(t("btn_admin_back_stores", lang), callback_data="admin:stores")]]),
-            ParseMode.MARKDOWN_V2,
+            t("store_not_found", lang, code=escape_md_v2(code)),
+            InlineKeyboardMarkup([back]), ParseMode.MARKDOWN_V2,
         )
 
-    is_enabled = bool(store.get("enabled", 1))
-    status_str = "🟢 Enabled" if is_enabled else "🔴 Disabled"
-    toggle_label = t("btn_store_disable", lang) if is_enabled else t("btn_store_enable", lang)
-
-    text = (
-        f"🏬 *Store:* `{escape_md_v2(store['display_name'])}`\n\n"
-        f"• *Code:* `{escape_md_v2(store['code'])}`\n"
-        f"• *Flow Type:* `{escape_md_v2(store['flow_type'])}`\n"
-        f"• *Storefront Code:* `{escape_md_v2(store['storefront_code'])}`\n"
-        f"• *Currency:* `{escape_md_v2(store['currency'])}`\n"
-        f"• *Base URL:* {escape_md_v2(store['base_url'])}\n"
-        f"• *Status:* {status_str}\n"
-        f"• *Updated:* `{escape_md_v2(str(store.get('updated_at', '')))}`\n"
+    enabled = bool(store["enabled"])
+    status = t("admin_store_enabled" if enabled else "admin_store_disabled", lang)
+    summary = _text(
+        "admin_store_summary", lang, status=status, code=code, flow=store["flow_type"],
+        storefront=store["storefront_code"], currency=store["currency"], url=store["base_url"],
     )
-
+    title = f"*{escape_md_v2(store['display_name'])}*"
+    label = "btn_store_disable" if enabled else "btn_store_enable"
+    state = "off" if enabled else "on"
     kb = InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton(toggle_label, callback_data=f"admin:toggle:{code}"),
-            InlineKeyboardButton(t("btn_store_delete", lang), callback_data=f"admin:del:{code}"),
-        ],
-        [InlineKeyboardButton(t("btn_admin_back_stores", lang), callback_data="admin:stores")],
+        [_button(label, _route_data(f"admin:{state}", code), lang)],
+        [_button("btn_store_delete", _route_data("admin:del", code), lang)],
+        back,
     ])
-    return text, kb, ParseMode.MARKDOWN_V2
+    return f"{title}\n\n{summary}", kb, ParseMode.MARKDOWN_V2
 
 
 # ---------- commands ----------
 
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """
-    First-touch entry point.
-    If user has not chosen a language yet, prompt for language selection.
-    Otherwise display the customer deals browsing menu by default.
-    """
     chat_id = update.effective_chat.id
-    lang_pref = db.get_language_pref(chat_id)
-    if not lang_pref:
+    context.user_data.pop(("search", chat_id), None)
+    if not db.get_language_pref(chat_id):
         await update.effective_message.reply_text(
             t("lang_picker_prompt", "fa"),
             reply_markup=_language_keyboard(),
@@ -311,28 +327,15 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    lang = lang_pref
-    sf = _user_storefront(chat_id)
-    is_admin = _is_admin(chat_id)
-    user_name = update.effective_user.first_name or ("خریدار" if lang == "fa" else "Shopper")
-
-    header = t("welcome_header", lang, name=escape_md_v2(user_name))
-    sf_line = t("storefront_label", lang, storefront=escape_md_v2(_storefront_display(sf, lang)))
-    role_line = f"\n{t('role_admin', lang)}" if is_admin else ""
-    subtext = t("welcome_subtext", lang)
-
-    await update.effective_message.reply_text(
-        f"{header}\n{sf_line}{role_line}\n\n{subtext}",
-        reply_markup=_customer_keyboard(is_admin=is_admin, lang=lang),
-        parse_mode=ParseMode.MARKDOWN_V2,
-    )
+    text, markup, mode = _home_content(chat_id, update.effective_user.first_name)
+    await update.effective_message.reply_text(text, reply_markup=markup, parse_mode=mode)
 
 
 async def language_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Language switcher command (/language or /lang)."""
+    lang = db.get_language_pref(update.effective_chat.id)
     await update.effective_message.reply_text(
         t("lang_picker_prompt", "fa"),
-        reply_markup=_language_keyboard(),
+        reply_markup=_language_keyboard(lang),
         parse_mode=ParseMode.MARKDOWN_V2,
     )
 
@@ -355,51 +358,46 @@ async def admin_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 # ---------- content helpers (shared by commands and menu callbacks) ----------
 
-def _build_top(chat_id: int, outlet_only: bool = False) -> tuple[str, None, Optional[ParseMode]]:
-    sf = _user_storefront(chat_id)
-    lang = _user_lang(chat_id)
-    products = db.top_discounts(
-        sf, limit=config.DIGEST_TOP_N, outlet_only=outlet_only,
-    )
-    sf_name = _storefront_display(sf, lang)
-    title = (
-        t("outlet_deals_header", lang, storefront=sf_name)
-        if outlet_only
-        else t("top_deals_header", lang, storefront=sf_name)
-    )
-    empty = t("no_deals_found", lang)
-    if not products:
-        return empty, None, None
-    return (
-        format_product_list(products, title=title, empty_msg=empty, lang=lang),
-        None,
-        ParseMode.MARKDOWN_V2,
-    )
+def _deal_markup(lang: str, *, retry: bool = False, alternatives: bool = False):
+    refresh = "btn_retry" if retry else "btn_refresh_deals"
+    rows = [[_button(refresh, "menu:discounts", lang), _button("btn_storefront", "menu:storefront", lang)]]
+    if alternatives:
+        rows.insert(0, [_button("btn_top_deals", "menu:top", lang)])
+    rows.append([_button("btn_categories", "menu:categories", lang)])
+    return InlineKeyboardMarkup([*rows, _home_row(lang)])
 
 
-def _category_keyboard(rows: list[dict]) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton(r["name"], callback_data=f"cat:{r['id']}:0")]
+def _build_top(chat_id: int, outlet_only: bool = False):
+    sf, lang = _user_storefront(chat_id), _user_lang(chat_id)
+    products = db.top_discounts(sf, limit=config.DIGEST_TOP_N, outlet_only=outlet_only)
+    heading = "outlet_deals_header" if outlet_only else "top_deals_header"
+    title = t(heading, lang, storefront=_storefront_display(sf, lang))
+    empty = f"*{escape_md_v2(title)}*\n\n{t('no_deals_found', lang)}"
+    markup = _deal_markup(lang, alternatives=outlet_only)
+    return format_product_list(products, title, empty, lang), markup, ParseMode.MARKDOWN_V2
+
+
+def _category_keyboard(rows: list[dict], lang: str) -> InlineKeyboardMarkup:
+    buttons = [
+        [InlineKeyboardButton(f"{r['name']} ({r['product_count']})", callback_data=f"cat:{r['id']}:0")]
         for r in rows
-    ])
+    ]
+    return InlineKeyboardMarkup([*buttons, _home_row(lang)])
 
 
-def _build_categories(chat_id: int) -> tuple[str, Optional[InlineKeyboardMarkup], Optional[ParseMode]]:
-    sf = _user_storefront(chat_id)
-    lang = _user_lang(chat_id)
-    rows = db.list_top_categories(sf)
+def _build_categories(chat_id: int):
+    sf, lang = _user_storefront(chat_id), _user_lang(chat_id)
+    rows = [row for row in db.list_top_categories(sf) if row["product_count"] > 0]
+    title = f"{t('categories_title', lang)} — {escape_md_v2(_storefront_display(sf, lang))}"
     if not rows:
-        return (
-            t("categories_empty", lang),
-            None, None,
-        )
-    title = t("categories_title", lang)
-    sf_name = _storefront_display(sf, lang)
-    return (
-        f"{title} — {escape_md_v2(sf_name)}",
-        _category_keyboard(rows),
-        ParseMode.MARKDOWN_V2,
-    )
+        key = "refresh_source_blocked" if _source_blocked(sf) else "categories_empty"
+        markup = InlineKeyboardMarkup([
+            [_button("btn_storefront", "menu:storefront", lang)],
+            [_button("btn_refresh_deals", "menu:discounts", lang)],
+            _home_row(lang),
+        ])
+        return f"{title}\n\n{_text(key, lang, store_name=_storefront_display(sf, lang))}", markup, ParseMode.MARKDOWN_V2
+    return title, _category_keyboard(rows, lang), ParseMode.MARKDOWN_V2
 
 
 def _publishing_menu_text_and_markup(lang: str = "fa") -> tuple[str, InlineKeyboardMarkup, ParseMode]:
@@ -417,38 +415,36 @@ def _publishing_menu_text_and_markup(lang: str = "fa") -> tuple[str, InlineKeybo
         )]
 
     body = t("pub_menu_body", lang, header=header, interval=interval)
-    kb = InlineKeyboardMarkup([
-        [InlineKeyboardButton(t("btn_pub_now", lang), callback_data="pub:now")],
-        toggle_row,
-        [InlineKeyboardButton(t("btn_admin_back_menu", lang), callback_data="admin:menu")],
-    ])
+    if config.TELEGRAM_CHANNEL_ID:
+        rows = [[_button("btn_pub_now", "pub:now", lang)], toggle_row]
+    else:
+        body += f"\n\n{_text('pub_no_channel', lang)}"
+        rows = [toggle_row] if mode == "auto" else []
+    kb = InlineKeyboardMarkup([*rows, [_button("btn_admin_back_menu", "admin:menu", lang)]])
     return body, kb, ParseMode.MARKDOWN_V2
 
 
-async def _send_publishing_menu(bot, chat_id: int) -> None:
-    lang = _user_lang(chat_id)
-    text, markup, mode = _publishing_menu_text_and_markup(lang)
-    await bot.send_message(
-        chat_id, text, reply_markup=markup, parse_mode=mode,
-    )
 
 
-def _build_storefront_picker(lang: str = "fa") -> tuple[str, InlineKeyboardMarkup, ParseMode]:
-    kb = [
+
+def _build_storefront_picker(chat_id: int):
+    lang, active = _user_lang(chat_id), _user_storefront(chat_id)
+    rows = [
         [InlineKeyboardButton(
-            _storefront_display(s.code, lang), callback_data=f"sf:{s.code}",
+            ("✓ " if item.code == active else "") + _storefront_display(item.code, lang),
+            callback_data=_route_data("sf", item.code),
         )]
-        for s in STOREFRONTS.values()
+        for item in STOREFRONTS.values()
     ]
     prompt = t("storefront_picker_prompt", lang)
-    return prompt, InlineKeyboardMarkup(kb), ParseMode.MARKDOWN_V2
+    selected = t("storefront_label", lang, storefront=escape_md_v2(_storefront_display(active, lang)))
+    return f"{prompt}\n\n{selected}", InlineKeyboardMarkup([*rows, _home_row(lang)]), ParseMode.MARKDOWN_V2
 
 
 # ---------- commands (thin wrappers around the builders) ----------
 
 async def storefront_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    lang = _user_lang(update.effective_chat.id)
-    text, markup, mode = _build_storefront_picker(lang)
+    text, markup, mode = _build_storefront_picker(update.effective_chat.id)
     await update.effective_message.reply_text(text, reply_markup=markup, parse_mode=mode)
 
 
@@ -475,262 +471,369 @@ async def outlet_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
 
 
+async def _start_search(chat, context: ContextTypes.DEFAULT_TYPE, send):
+    chat_id = chat.id
+    lang = _user_lang(chat_id)
+    storefront = _user_storefront(chat_id)
+    key = "search_prompt" if chat.type == ChatType.PRIVATE else "search_group_hint"
+    prompt = await send(
+        f"{t('storefront_label', lang, storefront=escape_md_v2(_storefront_display(storefront, lang)))}"
+        f"\n\n{_text(key, lang)}",
+        parse_mode=ParseMode.MARKDOWN_V2,
+        reply_markup=InlineKeyboardMarkup([[_button("btn_cancel", "menu:home", lang)]]),
+    )
+    context.user_data[("search", chat_id)] = (time.monotonic() + _SEARCH_TIMEOUT, prompt.message_id)
+
+
+async def _send_search_results(message, chat_id: int, term: str):
+    lang, sf = _user_lang(chat_id), _user_storefront(chat_id)
+    scope = t("storefront_label", lang, storefront=escape_md_v2(_storefront_display(sf, lang)))
+    if len(term) > 120:
+        body = _text("search_too_long", lang)
+    else:
+        products = db.search_products(sf, term, limit=config.DIGEST_TOP_N)
+        body = format_product_list(
+            products,
+            title=t("search_query_heading", lang, term=term),
+            empty_msg=_text("search_no_match", lang, term=term),
+            lang=lang,
+            group_by_category=True,
+        )
+    markup = InlineKeyboardMarkup([
+        [_button("btn_search_again", "menu:search", lang), _button("btn_storefront", "menu:storefront", lang)],
+        [_button("btn_categories", "menu:categories", lang)],
+        _home_row(lang),
+    ])
+    await message.reply_text(
+        f"{scope}\n\n{body}", parse_mode=ParseMode.MARKDOWN_V2,
+        reply_markup=markup, disable_web_page_preview=True,
+    )
+
+
 async def search_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
-    lang = _user_lang(chat_id)
-    sf = _user_storefront(chat_id)
     term = " ".join(context.args or []).strip()
     if not term:
-        await update.effective_message.reply_text(
-            t("search_usage", lang), parse_mode=ParseMode.MARKDOWN_V2,
+        await _start_search(update.effective_chat, context, update.effective_message.reply_text)
+        return
+    context.user_data.pop(("search", chat_id), None)
+    await _send_search_results(update.effective_message, chat_id, term)
+
+
+async def _clear_search_on_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if context.user_data is not None:
+        context.user_data.pop(("search", update.effective_chat.id), None)
+
+
+async def search_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat = update.effective_chat
+    key = ("search", chat.id)
+    if key not in context.user_data:
+        return
+    expires, prompt_id = context.user_data[key]
+    message = update.effective_message
+    if chat.type != ChatType.PRIVATE:
+        reply = message.reply_to_message
+        if not reply or reply.message_id != prompt_id:
+            return
+
+    term = (message.text or "").strip()
+    if not term:
+        return
+    del context.user_data[key]
+    if expires < time.monotonic():
+        lang = _user_lang(chat.id)
+        await message.reply_text(
+            t("search_expired", lang),
+            reply_markup=InlineKeyboardMarkup([
+                [_button("btn_search_again", "menu:search", lang)], _home_row(lang),
+            ]),
         )
         return
-    products = db.search_products(sf, term, limit=config.DIGEST_TOP_N)
-    search_title = t("search_title", lang, term=escape_md_v2(term))
-    empty_text = t("search_empty", lang, term=escape_md_v2(term))
-    await update.effective_message.reply_text(
-        format_product_list(
-            products,
-            title=search_title,
-            empty_msg=empty_text,
-            lang=lang,
-        ),
-        parse_mode=ParseMode.MARKDOWN_V2,
-        disable_web_page_preview=True,
-    )
+    await _send_search_results(message, chat.id, term)
 
 
-async def _execute_discounts(bot, chat_id: int):
-    """Core logic to trigger an on-demand scrape and return top results."""
-    sf = _user_storefront(chat_id)
-    lang = _user_lang(chat_id)
-    store = store_for_storefront(sf)
-    await bot.send_message(
-        chat_id=chat_id,
-        text=t("fetching_deals", lang, store_name=escape_md_v2(store.display_name)),
-        parse_mode=ParseMode.MARKDOWN_V2,
-    )
+async def _execute_discounts(bot, chat_id: int, query=None):
+    sf, lang = _user_storefront(chat_id), _user_lang(chat_id)
+    store_name = _storefront_display(sf, lang)
+    status_message = None
 
-    async with _scrape_lock:
-        now = time.time()
-        last = _last_scrape_at.get(sf, 0)
-        if now - last > config.SCRAPE_CACHE_SECONDS:
-            try:
-                await scrape_storefront(
-                    sf,
-                    max_pages_per_category=config.MAX_PAGES_PER_CATEGORY,
-                    concurrency=config.SCRAPER_CONCURRENCY,
-                )
-                _last_scrape_at[sf] = time.time()
-                _spawn_channel_firehose(bot)
-            except Exception:
-                logger.exception("Scrape failed")
-                await bot.send_message(
-                    chat_id=chat_id,
-                    text=t("scrape_failed", lang),
-                    parse_mode=ParseMode.MARKDOWN_V2,
-                )
+    async def show(text, markup=None):
+        nonlocal status_message
+        if query is not None:
+            await _edit(query, text, markup)
+        elif status_message is not None:
+            await status_message.edit_text(text, reply_markup=markup, parse_mode=ParseMode.MARKDOWN_V2,
+                                           disable_web_page_preview=True)
+        else:
+            status_message = await bot.send_message(
+                chat_id=chat_id, text=text, reply_markup=markup, parse_mode=ParseMode.MARKDOWN_V2,
+                disable_web_page_preview=True,
+            )
+
+    def cached():
+        last = _last_scrape_at.get(sf)
+        return last is not None and time.time() - last < config.SCRAPE_CACHE_SECONDS
+
+    # Only queue if this storefront actually needs refreshing.
+    if not cached() and not _source_blocked(sf) and _scrape_lock.locked():
+        await show(_text("refresh_queued", lang, store_name=store_name))
+    failed = False
+    if _source_blocked(sf):
+        failed = True
+    elif cached():
+        result_key = "refresh_cached"
+    else:
+        async with _scrape_lock:
+            if _source_blocked(sf):
+                failed = True
+            elif cached():
+                result_key = "refresh_cached"
+            else:
+                await show(_text("refresh_active", lang, store_name=store_name))
+                failed = not await _scrape_with_status(sf)
+                if not failed:
+                    _spawn_channel_firehose(bot)
+                result_key = "refresh_fresh"
 
     products = db.top_discounts(sf, limit=config.DIGEST_TOP_N)
-    sf_name = _storefront_display(sf, lang)
-    if not products:
-        msg = t("no_qualifying_discounts", lang, store_name=escape_md_v2(store.display_name))
+    if failed and _source_blocked(sf):
+        result_key = "refresh_source_blocked"
+    elif failed:
+        result_key = "refresh_saved" if products else "refresh_failed_empty"
+    seconds = max(0, int(time.time() - _last_scrape_at.get(sf, time.time())))
+    status = _text(result_key, lang, store_name=store_name, seconds=seconds)
+    if products:
+        body = format_product_list(products, lang=lang)
+    elif not failed:
+        body = _text("refresh_no_deals", lang)
     else:
-        msg = format_product_list(
-            products,
-            title=t("top_deals_header", lang, storefront=sf_name),
-            empty_msg=t("no_deals_found", lang),
-            lang=lang,
-        )
-    await bot.send_message(
-        chat_id=chat_id,
-        text=msg,
-        parse_mode=ParseMode.MARKDOWN_V2 if products else None,
-        disable_web_page_preview=True,
-    )
+        body = ""
+    await show("\n\n".join(filter(None, (status, body))), _deal_markup(lang, retry=failed))
 
 
 async def discounts_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Trigger an on-demand scrape (rate-limited) then show top results."""
-    await _execute_discounts(context.bot, update.effective_chat.id)
+    context.application.create_task(_execute_discounts(context.bot, update.effective_chat.id), update=update)
+
+
+def _digest_view(chat_id: int):
+    lang = _user_lang(chat_id)
+    active = db.is_subscribed(chat_id)
+    zone = timezone.utc.tzname(None)
+    time_label = f"{config.DAILY_DIGEST_HOUR:02d}:{config.DAILY_DIGEST_MINUTE:02d}"
+    status = _text("digest_on" if active else "digest_off", lang)
+    schedule = _text("digest_schedule", lang, time=time_label, zone=zone)
+    label = "btn_digest_off" if active else "btn_digest_on"
+    action = "menu:digest-off" if active else "menu:digest-on"
+    return f"{status}\n{schedule}", InlineKeyboardMarkup([
+        [_button(label, action, lang)], [_button("btn_settings", "menu:settings", lang), *_home_row(lang)],
+    ])
 
 
 async def subscribe_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
-    lang = _user_lang(chat_id)
     db.add_subscriber(chat_id)
-    await update.effective_message.reply_text(
-        t("subscribed_success", lang, hour=config.DAILY_DIGEST_HOUR, minute=config.DAILY_DIGEST_MINUTE),
-        parse_mode=ParseMode.MARKDOWN_V2,
-    )
+    text, markup = _digest_view(chat_id)
+    await update.effective_message.reply_text(text, reply_markup=markup, parse_mode=ParseMode.MARKDOWN_V2)
 
 
 async def unsubscribe_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
-    lang = _user_lang(chat_id)
     db.remove_subscriber(chat_id)
-    await update.effective_message.reply_text(
-        t("unsubscribed_success", lang),
-        parse_mode=ParseMode.MARKDOWN_V2,
-    )
+    text, markup = _digest_view(chat_id)
+    await update.effective_message.reply_text(text, reply_markup=markup, parse_mode=ParseMode.MARKDOWN_V2)
+
+
+async def _publish_now(bot, chat_id: int, show):
+    lang = _user_lang(chat_id)
+    if not config.TELEGRAM_CHANNEL_ID:
+        await show(_text("pub_no_channel", lang))
+        return
+    if _channel_lock.locked():
+        await show(t("pub_in_progress", lang))
+        return
+
+    async with _channel_lock:
+        threshold = config.CHANNEL_MIN_DISCOUNT_PCT
+        candidates = channel.pending_deals(threshold)
+        if not candidates:
+            await show(_text("pub_none_pending", lang, pct=threshold))
+            return
+
+        await show(_text("pub_starting", lang, count=len(candidates), pct=threshold), in_progress=True)
+        try:
+            posted = await channel.post_qualifying_deals(bot)
+        except Exception:
+            logger.exception("Publish failed")
+            await show(_text("pub_outcome_failed", lang))
+            return
+        pending = len(channel.pending_deals(threshold))
+        if not posted and pending:
+            await show(_text("pub_outcome_failed", lang))
+        else:
+            await show(_text("pub_result", lang, posted=posted, pending=pending))
 
 
 async def publish_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Admin-only. Flush every pending ≥N% product to the channel."""
+    """Admin-only. Publish the channel queue."""
     chat_id = update.effective_chat.id
     lang = _user_lang(chat_id)
     if not _is_admin(chat_id):
-        await update.effective_message.reply_text(
-            t("admin_only_error", lang),
-            parse_mode=ParseMode.MARKDOWN_V2,
-        )
+        await update.effective_message.reply_text(t("admin_only_error", lang), parse_mode=ParseMode.MARKDOWN_V2)
         return
 
-    if _channel_lock.locked():
-        await update.effective_message.reply_text(
-            t("pub_in_progress", lang),
-            parse_mode=ParseMode.MARKDOWN_V2,
-        )
-        return
+    status = None
+    async def show(text, *, in_progress=False):
+        nonlocal status
+        markup = None if in_progress else InlineKeyboardMarkup([
+            [_button("btn_admin_publishing", "menu:publish", lang), _button("btn_admin_back_menu", "admin:menu", lang)],
+        ])
+        if status is None:
+            status = await update.effective_message.reply_text(
+                text, reply_markup=markup, parse_mode=ParseMode.MARKDOWN_V2,
+            )
+        else:
+            await status.edit_text(text, reply_markup=markup, parse_mode=ParseMode.MARKDOWN_V2)
 
-    candidates = db.list_channel_candidates(config.CHANNEL_MIN_DISCOUNT_PCT)
-    if not candidates:
-        await update.effective_message.reply_text(
-            t("pub_no_candidates", lang, pct=config.CHANNEL_MIN_DISCOUNT_PCT),
-            parse_mode=ParseMode.MARKDOWN_V2,
-        )
-        return
-
-    await update.effective_message.reply_text(
-        t("pub_starting", lang, count=len(candidates), pct=config.CHANNEL_MIN_DISCOUNT_PCT),
-        parse_mode=ParseMode.MARKDOWN_V2,
-    )
-    try:
-        async with _channel_lock:
-            posted = await channel.post_qualifying_deals(context.bot)
-    except Exception:
-        logger.exception("publish failed")
-        await update.effective_message.reply_text(
-            t("pub_failed", lang),
-            parse_mode=ParseMode.MARKDOWN_V2,
-        )
-        return
-    await update.effective_message.reply_text(
-        t("pub_finished", lang, count=posted),
-        parse_mode=ParseMode.MARKDOWN_V2,
-    )
-
-
+    context.application.create_task(_publish_now(context.bot, chat_id, show), update=update)
 
 
 # ---------- Admin Store & Auth Commands ----------
 
+def _store_form_markup(lang: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup([
+        [_button("btn_admin_templates", "admin:samples", lang)],
+        [_button("btn_admin_back_stores", "admin:stores", lang)],
+    ])
+
+
+def _web_url(value) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        parts = urlsplit(value)
+        return parts.scheme in ("https", "http") and bool(parts.hostname)
+    except ValueError:
+        return False
+
+
 async def addstore_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Admin-only: Add or update a dynamic store via JSON payload."""
+    """Admin-only. Add or update a dynamic store from a JSON configuration."""
     chat_id = update.effective_chat.id
     lang = _user_lang(chat_id)
+    message = update.effective_message
     if not _is_admin(chat_id):
-        await update.effective_message.reply_text(t("admin_only_error", lang), parse_mode=ParseMode.MARKDOWN_V2)
+        await message.reply_text(t("admin_only_error", lang), parse_mode=ParseMode.MARKDOWN_V2)
         return
 
-    raw_text = update.effective_message.text or ""
-    parts = raw_text.split(None, 1)
-    if len(parts) < 2 or not parts[1].strip():
-        await update.effective_message.reply_text(
-            t("addstore_usage", lang),
-            parse_mode=ParseMode.MARKDOWN_V2,
-        )
-        return
+    async def explain(text):
+        await message.reply_text(text, reply_markup=_store_form_markup(lang), parse_mode=ParseMode.MARKDOWN_V2)
 
-    raw_json = parts[1].strip()
+    parts = (message.text or "").split(None, 1)
+    if len(parts) < 2:
+        await explain(t("addstore_usage", lang))
+        return
     try:
-        data = json.loads(raw_json)
-    except json.JSONDecodeError as e:
-        await update.effective_message.reply_text(
-            f"❌ *Invalid JSON:*\n`{escape_md_v2(str(e))}`",
-            parse_mode=ParseMode.MARKDOWN_V2,
-        )
+        data = json.loads(parts[1])
+    except json.JSONDecodeError as exc:
+        await explain(_text("store_invalid_json", lang, line=exc.lineno, column=exc.colno))
         return
-
     if not isinstance(data, dict):
-        await update.effective_message.reply_text("❌ Payload must be a JSON object.")
+        await explain(_text("store_invalid_payload", lang))
         return
 
     required = ("code", "display_name", "flow_type", "base_url", "currency", "storefront_code", "config")
-    missing = [k for k in required if k not in data]
+    missing = [key for key in required if key not in data or data[key] is None or data[key] == ""]
     if missing:
-        await update.effective_message.reply_text(
-            f"❌ Missing required keys: `{', '.join(missing)}`",
-            parse_mode=ParseMode.MARKDOWN_V2,
-        )
+        await explain(_text("store_missing_fields", lang, fields=", ".join(missing)))
+        return
+    flow = data["flow_type"]
+    if flow not in ("api", "header"):
+        await explain(_text("store_invalid_flow", lang))
         return
 
-    flow_type = data["flow_type"]
-    if flow_type not in ("api", "header"):
-        await update.effective_message.reply_text(
-            "❌ `flow_type` must be either `'api'` or `'header'`.",
-            parse_mode=ParseMode.MARKDOWN_V2,
-        )
+    code, storefront = str(data["code"]).strip(), str(data["storefront_code"]).strip()
+    if not re.fullmatch(r"[a-zA-Z0-9_-]{1,48}", code) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,60}", storefront):
+        await explain(_text("store_invalid_id", lang))
         return
 
-    config_obj = data["config"]
-    if not isinstance(config_obj, dict) or "list_url" not in config_obj or "fields" not in config_obj:
-        await update.effective_message.reply_text(
-            "❌ `config` must be an object containing `list_url` and `fields`.",
-            parse_mode=ParseMode.MARKDOWN_V2,
-        )
+    existing = db.list_dynamic_stores(enabled_only=False)
+    if code in _STATIC_CODES or storefront in _STATIC_STOREFRONTS or any(
+        item["storefront_code"] == storefront and item["code"] != code for item in existing
+    ):
+        await explain(_text("store_conflicting_id", lang))
         return
 
-    code = str(data["code"]).strip()
+    cfg = data["config"]
+    fields = cfg.get("fields") if isinstance(cfg, dict) else None
+    if (not _web_url(data["base_url"]) or not isinstance(data["display_name"], str)
+            or not data["display_name"].strip() or not re.fullmatch(r"[a-zA-Z]{2,5}", str(data["currency"]).strip())):
+        await explain(_text("store_invalid_details", lang))
+        return
+    if (not isinstance(cfg, dict) or not _web_url(cfg.get("list_url"))
+            or not isinstance(fields, dict) or not all(isinstance(fields.get(key), str) and fields[key].strip()
+                                                      for key in ("name", "product_id", "url"))):
+        await explain(_text("store_invalid_config", lang))
+        return
+
+    enabled = data.get("enabled", True)
+    if not isinstance(enabled, bool):
+        await explain(_text("store_invalid_enabled", lang))
+        return
+    details = {
+        "code": code, "display_name": data["display_name"].strip(),
+        "base_url": data["base_url"].strip(), "currency": str(data["currency"]).strip().upper(),
+        "storefront_code": storefront,
+    }
+    store_type = GenericAPIStore if flow == "api" else GenericHeaderStore
+    try:
+        store_type(**details, config=cfg)
+    except (ValueError, KeyError, TypeError, JSONPathError) as exc:
+        logger.info("Invalid mapping for store %s: %s", code, exc)
+        await explain(_text("store_invalid_mapping", lang))
+        return
     db.upsert_dynamic_store(
-        code=code,
-        display_name=str(data["display_name"]).strip(),
-        flow_type=flow_type,
-        base_url=str(data["base_url"]).strip(),
-        currency=str(data["currency"]).strip(),
-        storefront_code=str(data["storefront_code"]).strip(),
-        config_json=json.dumps(config_obj),
-        enabled=bool(data.get("enabled", True)),
-        created_by=None,
+        **details, flow_type=flow, config_json=json.dumps(cfg),
+        enabled=enabled, created_by=None,
     )
     refresh_dynamic_stores()
+    detail, markup, mode = _build_store_detail(code, lang)
+    saved = t("store_saved_success", lang, code=escape_md_v2(code))
+    await message.reply_text(f"{saved}\n\n{detail}", reply_markup=markup, parse_mode=mode)
 
-    await update.effective_message.reply_text(
-        t("store_saved_success", lang, code=escape_md_v2(code)),
-        parse_mode=ParseMode.MARKDOWN_V2,
+
+def _delete_prompt(chat_id: int, code: str, context):
+    lang = _user_lang(chat_id)
+    store = db.get_dynamic_store(code)
+    if not store:
+        return _build_store_detail(code, lang)[:2]
+
+    token = secrets.token_urlsafe(9)
+    context.user_data[("delete_store", chat_id)] = (
+        token, code, store["updated_at"], time.monotonic() + _DELETE_TIMEOUT,
     )
+    text = _text("store_delete_prompt", lang, name=store["display_name"], code=code)
+    markup = InlineKeyboardMarkup([
+        [_button("btn_confirm_delete", f"admin:confirm:{token}", lang)],
+        [_button("btn_cancel", f"admin:cancel:{token}", lang)],
+    ])
+    return text, markup
 
 
 async def delstore_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Admin-only: Delete a dynamic store by code."""
+    """Admin-only. Show a confirmation before deleting a dynamic store."""
     chat_id = update.effective_chat.id
     lang = _user_lang(chat_id)
     if not _is_admin(chat_id):
         await update.effective_message.reply_text(t("admin_only_error", lang), parse_mode=ParseMode.MARKDOWN_V2)
         return
-
-    args = context.args or []
-    if not args:
-        await update.effective_message.reply_text(
-            t("delstore_usage", lang),
-            parse_mode=ParseMode.MARKDOWN_V2,
-        )
+    if not context.args:
+        await update.effective_message.reply_text(t("delstore_usage", lang), parse_mode=ParseMode.MARKDOWN_V2)
         return
 
-    code = args[0].strip()
-    if not db.get_dynamic_store(code):
-        await update.effective_message.reply_text(
-            t("store_not_found", lang, code=escape_md_v2(code)),
-            parse_mode=ParseMode.MARKDOWN_V2,
-        )
-        return
-
-    db.delete_dynamic_store(code)
-    refresh_dynamic_stores()
-    await update.effective_message.reply_text(
-        t("store_deleted_success", lang, code=escape_md_v2(code)),
-        parse_mode=ParseMode.MARKDOWN_V2,
-    )
+    text, markup = _delete_prompt(chat_id, context.args[0].strip(), context)
+    await update.effective_message.reply_text(text, reply_markup=markup, parse_mode=ParseMode.MARKDOWN_V2)
 
 
 async def sample_store_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -791,16 +894,21 @@ async def sample_store_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     }
 
     text = (
-        "📋 *Dynamic Store JSON Templates*\n\n"
-        "Copy and modify one of these templates, then send with `/addstore <JSON>`:\n\n"
-        "*1\\. API Flow (Plain JSON)*:\n"
+        f"{_text('store_templates_intro', lang)}\n\n"
+        "*API*\n"
         f"```json\n{json.dumps(sample_api, indent=2)}\n```\n\n"
-        "*2\\. Header Flow (Custom Headers/Cookies)*:\n"
+        "*Header*\n"
         f"```json\n{json.dumps(sample_header, indent=2)}\n```"
     )
-    await update.effective_message.reply_text(
-        text, parse_mode=ParseMode.MARKDOWN_V2,
-    )
+    markup = InlineKeyboardMarkup([
+        [_button("btn_admin_add_guide", "admin:add_guide", lang)],
+        [_button("btn_admin_back_stores", "admin:stores", lang)],
+    ])
+    query = update.callback_query
+    if query is not None:
+        await _edit(query, text, markup)
+    else:
+        await update.effective_message.reply_text(text, reply_markup=markup, parse_mode=ParseMode.MARKDOWN_V2)
 
 
 # Brute-force protection for /admin_login
@@ -877,10 +985,7 @@ async def admin_login_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         logger.warning(
             "ADMIN_PASSWORD is empty or too short (< 8 chars). In-chat /admin_login is disabled. Use ADMIN_CHAT_IDS."
         )
-        disabled_msg = (
-            "⚠️ In\\-chat admin password login is disabled\\.\n"
-            "Please configure a strong `ADMIN_PASSWORD` (min 8 chars) or use `ADMIN_CHAT_IDS`\\."
-        )
+        disabled_msg = _text("admin_login_disabled", lang)
         await update.effective_chat.send_message(disabled_msg, parse_mode=ParseMode.MARKDOWN_V2)
         return
 
@@ -913,7 +1018,7 @@ async def admin_login_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         await update.effective_chat.send_message(
             f"{t('admin_login_invalid', lang)}{warn if remaining_attempts > 0 else ''}",
-            parse_mode=ParseMode.MARKDOWN_V2 if remaining_attempts > 0 else None
+            parse_mode=ParseMode.MARKDOWN_V2
         )
 
 
@@ -921,6 +1026,13 @@ async def admin_logout_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Demote current chat back to regular customer mode."""
     chat_id = update.effective_chat.id
     lang = _user_lang(chat_id)
+    context.user_data.pop(("delete_store", chat_id), None)
+    if chat_id in config.ADMIN_CHAT_IDS:
+        await update.effective_message.reply_text(
+            t("admin_managed_access", lang),
+            reply_markup=_customer_keyboard(is_admin=True, lang=lang),
+        )
+        return
     from db.sqlite_backend import _conn
     with _conn() as c:
         c.execute("DELETE FROM chat_links WHERE chat_id = ?", (chat_id,))
@@ -935,326 +1047,308 @@ async def admin_logout_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
-    await q.answer()
     data = q.data or ""
+    if q.message is None:
+        await q.answer()
+        return
     chat_id = q.message.chat_id
     lang = _user_lang(chat_id)
+    if isinstance(q.message, InaccessibleMessage):
+        await q.answer(t("stale_message", lang), show_alert=True)
+        return
+
+    if data.startswith(("admin:", "pub:")) or data == "menu:publish":
+        if not _is_admin(chat_id):
+            await q.answer(t("admin_callback_denied", lang), show_alert=True)
+            return
+    await q.answer()
+
+    user_data = getattr(context, "user_data", None)
+    if user_data is not None and data != "menu:search":
+        user_data.pop(("search", chat_id), None)
 
     if data.startswith("lang:"):
         chosen = data[len("lang:"):]
         if chosen in ("fa", "en"):
             db.set_language_pref(chat_id, chosen)
-            sf = _user_storefront(chat_id)
-            is_admin = _is_admin(chat_id)
-            user_name = q.from_user.first_name or ("خریدار" if chosen == "fa" else "Shopper")
-
-            ack_text = t("lang_changed", chosen)
-            header = t("welcome_header", chosen, name=escape_md_v2(user_name))
-            sf_line = t("storefront_label", chosen, storefront=escape_md_v2(_storefront_display(sf, chosen)))
-            role_line = f"\n{t('role_admin', chosen)}" if is_admin else ""
-            subtext = t("welcome_subtext", chosen)
-
-            full_text = f"{ack_text}\n\n{header}\n{sf_line}{role_line}\n\n{subtext}"
-            await q.edit_message_text(
-                full_text,
-                reply_markup=_customer_keyboard(is_admin=is_admin, lang=chosen),
-                parse_mode=ParseMode.MARKDOWN_V2,
-            )
+            text, markup, mode = _home_content(chat_id, q.from_user.first_name, t("lang_changed", chosen))
+            await _edit(q, text, markup, mode)
         return
 
     if data.startswith("menu:"):
-        await _handle_menu(context, chat_id, data[len("menu:"):])
+        await _handle_menu(update, context, chat_id, data[5:])
         return
 
     if data.startswith("pub:"):
-        await _handle_publish_action(context, q, chat_id, data[len("pub:"):])
+        await _handle_publish_action(context, q, chat_id, data[4:])
         return
 
     if data.startswith("admin:"):
-        await _handle_admin_action(context, q, chat_id, data[len("admin:"):])
+        await _handle_admin_action(context, update, chat_id, data[6:])
         return
 
     if data.startswith("sf:"):
-        code = data[3:]
-        code = LEGACY_STOREFRONT_CODES.get(code, code)
-        if code in STOREFRONTS:
-            db.set_storefront_pref(chat_id, code)
-            msg = t("storefront_switched", lang, storefront=escape_md_v2(_storefront_display(code, lang)))
-            await q.edit_message_text(
-                msg,
-                parse_mode=ParseMode.MARKDOWN_V2,
-            )
+        selected = _route_value("sf", data[3:], STOREFRONTS)
+        code = LEGACY_STOREFRONT_CODES.get(selected, selected)
+        if code not in STOREFRONTS:
+            prompt, markup, mode = _build_storefront_picker(chat_id)
+            await _edit(q, f"{_text('storefront_unavailable', lang)}\n\n{prompt}", markup, mode)
+            return
+
+        db.set_storefront_pref(chat_id, code)
+        msg = t("storefront_switched", lang, storefront=escape_md_v2(_storefront_display(code, lang)))
+        markup = InlineKeyboardMarkup([
+            [_button("btn_top_deals", "menu:top", lang), _button("btn_categories", "menu:categories", lang)],
+            [_button("btn_storefront", "menu:storefront", lang), *_home_row(lang)],
+        ])
+        await _edit(q, msg, markup)
         return
 
     if data.startswith("cat:"):
         parts = data.split(":")
-        cat_id = int(parts[1])
-        page = int(parts[2]) if len(parts) > 2 else 0
-        await _render_category(q, cat_id, page)
-        return
+        if len(parts) in (2, 3) and all(part.isascii() and part.isdecimal() for part in parts[1:]):
+            await _render_category(q, int(parts[1]), int(parts[2]) if len(parts) == 3 else 0)
+            return
 
     if data.startswith("catnav:"):
         target = data[len("catnav:"):]
-        sf = _user_storefront(chat_id)
-        if target == "root":
-            rows = db.list_top_categories(sf)
+        if target.isascii() and target.isdecimal():
+            await _render_category(q, int(target), 0)
         else:
-            rows = db.list_child_categories(int(target))
-        if not rows:
-            await q.edit_message_text(t("categories_empty", lang))
-            return
-        await q.edit_message_text(
-            t("categories_title", lang),
-            reply_markup=_category_keyboard(rows),
-            parse_mode=ParseMode.MARKDOWN_V2,
-        )
+            await _edit(q, *_build_categories(chat_id))
         return
 
+    await _edit(q, _text("stale_button", lang), InlineKeyboardMarkup([_home_row(lang)]))
 
-async def _handle_menu(context: ContextTypes.DEFAULT_TYPE, chat_id: int, action: str) -> None:
-    bot = context.bot
+
+async def _handle_menu(update: Update, context: ContextTypes.DEFAULT_TYPE, chat_id: int, action: str) -> None:
+    q = update.callback_query
     lang = _user_lang(chat_id)
-
-    if action == "top":
-        text, markup, mode = _build_top(chat_id)
-    elif action == "outlet":
-        text, markup, mode = _build_top(chat_id, outlet_only=True)
+    if action == "home":
+        if not db.get_language_pref(chat_id):
+            await _edit(q, t("lang_picker_prompt", "fa"), _language_keyboard())
+        else:
+            await _edit(q, *_home_content(chat_id, q.from_user.first_name))
+    elif action in ("top", "outlet"):
+        await _edit(q, *_build_top(chat_id, outlet_only=action == "outlet"))
     elif action == "categories":
-        text, markup, mode = _build_categories(chat_id)
+        await _edit(q, *_build_categories(chat_id))
     elif action == "storefront":
-        text, markup, mode = _build_storefront_picker(lang)
+        await _edit(q, *_build_storefront_picker(chat_id))
     elif action == "language":
-        await bot.send_message(
-            chat_id,
-            t("lang_picker_prompt", "fa"),
-            reply_markup=_language_keyboard(),
-            parse_mode=ParseMode.MARKDOWN_V2,
-        )
-        return
+        await _edit(q, t("lang_picker_prompt", "fa"), _language_keyboard(lang))
+    elif action == "settings":
+        markup = InlineKeyboardMarkup([
+            [_button("btn_language", "menu:language", lang)],
+            [_button("btn_digest", "menu:digest", lang)],
+            _home_row(lang),
+        ])
+        await _edit(q, _text("settings_title", lang), markup)
+    elif action in ("digest", "digest-on", "digest-off"):
+        if action == "digest-on":
+            db.add_subscriber(chat_id)
+        elif action == "digest-off":
+            db.remove_subscriber(chat_id)
+        await _edit(q, *_digest_view(chat_id))
     elif action == "discounts":
-        await _execute_discounts(bot, chat_id)
-        return
+        context.application.create_task(_execute_discounts(context.bot, chat_id, q), update=update)
     elif action == "search":
-        await bot.send_message(
-            chat_id,
-            t("search_usage", lang),
-            parse_mode=ParseMode.MARKDOWN_V2,
-        )
-        return
+        await _start_search(q.message.chat, context, q.message.reply_text)
     elif action == "publish":
-        if not _is_admin(chat_id):
-            await bot.send_message(chat_id, t("admin_only_error", lang), parse_mode=ParseMode.MARKDOWN_V2)
-            return
-        await _send_publishing_menu(bot, chat_id)
-        return
+        await _edit(q, *_publishing_menu_text_and_markup(lang))
     else:
-        logger.warning("unknown menu action %r", action)
-        return
-
-    await bot.send_message(
-        chat_id, text,
-        reply_markup=markup,
-        parse_mode=mode,
-        disable_web_page_preview=True,
-    )
+        await _edit(q, _text("stale_button", lang), InlineKeyboardMarkup([_home_row(lang)]))
 
 
-async def _handle_publish_action(
-    context: ContextTypes.DEFAULT_TYPE, query, chat_id: int, action: str,
-) -> None:
-    bot = context.bot
+async def _handle_publish_action(context, query, chat_id: int, action: str) -> None:
     lang = _user_lang(chat_id)
-    if not _is_admin(chat_id):
-        await query.answer(t("admin_only_error", lang), show_alert=True)
-        return
 
     if action == "now":
-        if _channel_lock.locked():
-            await query.answer(t("pub_in_progress", lang), show_alert=True)
-            return
+        async def show(text, *, in_progress=False):
+            if in_progress:
+                await _edit(query, text)
+            else:
+                status, markup, mode = _publishing_menu_text_and_markup(lang)
+                await _edit(query, f"{text}\n\n{status}", markup, mode)
 
-        candidates = db.list_channel_candidates(config.CHANNEL_MIN_DISCOUNT_PCT)
-        if not candidates:
-            await query.answer(
-                t("pub_no_candidates", lang, pct=config.CHANNEL_MIN_DISCOUNT_PCT),
-                show_alert=True,
-            )
-            return
+        context.application.create_task(_publish_now(context.bot, chat_id, show))
+    elif action in _PUBLISH_MODES:
+        if action == "manual" or config.TELEGRAM_CHANNEL_ID:
+            _set_publish_mode(action)
+        await _edit(query, *_publishing_menu_text_and_markup(lang))
 
-        await query.edit_message_text(
-            t("pub_starting", lang, count=len(candidates), pct=config.CHANNEL_MIN_DISCOUNT_PCT)
+
+def _source_blocked(code: str) -> bool:
+    blocked = _last_blocked_at.get(code)
+    return blocked is not None and time.time() - blocked < config.SCRAPE_CACHE_SECONDS
+
+
+async def _scrape_with_status(code: str, *, max_pages: int | None = None) -> bool:
+    try:
+        result = await scrape_storefront(
+            code, max_pages_per_category=config.MAX_PAGES_PER_CATEGORY if max_pages is None else max_pages,
+            concurrency=config.SCRAPER_CONCURRENCY,
         )
-        try:
-            async with _channel_lock:
-                posted = await channel.post_qualifying_deals(bot)
-        except Exception:
-            logger.exception("publish (button) failed")
-            await bot.send_message(chat_id, t("pub_failed", lang))
-            return
-        await bot.send_message(
-            chat_id, t("pub_finished", lang, count=posted),
-        )
-        return
-
-    if action in _PUBLISH_MODES:
-        _set_publish_mode(action)
-        logger.info("Publish mode set to %s by chat %s", action, chat_id)
-        text, markup, mode = _publishing_menu_text_and_markup(lang)
-        await query.edit_message_text(
-            text, reply_markup=markup, parse_mode=mode,
-        )
-        return
-
-    logger.warning("unknown publish action %r", action)
+        if isinstance(result, dict) and result.get("error"):
+            if result["error"] == "risk_challenge":
+                _last_blocked_at[code] = time.time()
+            logger.warning("Scrape reported %s for %s", result["error"], code)
+            return False
+    except EdgeBlocked as error:
+        _last_blocked_at[code] = time.time()
+        logger.warning("Storefront access blocked for %s: %s", code, error)
+        return False
+    except HTTPStatusError as error:
+        if error.response.status_code in (403, 429):
+            _last_blocked_at[code] = time.time()
+        logger.warning("Storefront request failed for %s: HTTP %d", code, error.response.status_code)
+        return False
+    except Exception:
+        logger.exception("Scrape failed for %s", code)
+        return False
+    _last_blocked_at.pop(code, None)
+    _last_scrape_at[code] = time.time()
+    return True
 
 
-async def _handle_admin_action(
-    context: ContextTypes.DEFAULT_TYPE, query, chat_id: int, action: str,
-) -> None:
+async def _scrape_all() -> tuple[int, list[str]]:
+    succeeded, failed = 0, []
+    async with _scrape_lock:
+        for code in tuple(STOREFRONTS):
+            if await _scrape_with_status(code):
+                succeeded += 1
+            else:
+                failed.append(code)
+    return succeeded, failed
+
+
+async def _handle_admin_action(context, update, chat_id: int, action: str) -> None:
+    global _scrape_all_running
+    query = update.callback_query
     lang = _user_lang(chat_id)
-    if not _is_admin(chat_id):
-        await query.answer(t("admin_only_error", lang), show_alert=True)
-        return
+    if action in ("menu", "back_main"):
+        await _edit(query, *_admin_menu_text_and_markup(lang))
+    elif action == "stores":
+        await _edit(query, *_build_stores_list_keyboard(lang))
+    elif action == "scrape_all":
+        if _scrape_all_running:
+            await query.message.reply_text(t("scrape_all_busy", lang))
+            return
+        _scrape_all_running = True
 
-    if action == "menu":
-        text, kb, mode = _admin_menu_text_and_markup(lang)
-        await query.edit_message_text(text, reply_markup=kb, parse_mode=mode)
-        return
+        async def run():
+            try:
+                await _edit(query, _text("scrape_all_progress", lang, count=len(STOREFRONTS)))
+                ok, failed = await _scrape_all()
+                if ok:
+                    _spawn_channel_firehose(context.bot)
+                status, markup, mode = _admin_menu_text_and_markup(lang)
+                result = _text("scrape_all_result", lang, ok=ok, failed=len(failed))
+                if failed:
+                    result += "\n" + escape_md_v2(", ".join(_storefront_display(code, lang) for code in failed))
+                await _edit(query, f"{result}\n\n{status}", markup, mode)
+            finally:
+                global _scrape_all_running
+                _scrape_all_running = False
 
-    if action == "stores":
-        text, kb, mode = _build_stores_list_keyboard(lang)
-        await query.edit_message_text(text, reply_markup=kb, parse_mode=mode)
-        return
-
-    if action == "scrape_all":
-        await query.answer(t("scrape_all_starting", lang), show_alert=True)
-        async def _run_scrape_all():
-            async with _scrape_lock:
-                for sf_code in STOREFRONTS.keys():
-                    try:
-                        await scrape_storefront(
-                            sf_code,
-                            max_pages_per_category=config.MAX_PAGES_PER_CATEGORY,
-                            concurrency=config.SCRAPER_CONCURRENCY,
-                        )
-                        _last_scrape_at[sf_code] = time.time()
-                    except Exception:
-                        logger.exception("Admin scrape all failed for %s", sf_code)
-            _spawn_channel_firehose(context.bot)
-            await context.bot.send_message(chat_id, t("scrape_all_done", lang))
-        asyncio.create_task(_run_scrape_all())
-        return
-
-    if action.startswith("store:"):
-        code = action[len("store:"):]
-        text, kb, mode = _build_store_detail(code, lang)
-        await query.edit_message_text(text, reply_markup=kb, parse_mode=mode)
-        return
-
-    if action.startswith("toggle:"):
-        code = action[len("toggle:"):]
+        context.application.create_task(run())
+    elif action.startswith(("store:", "toggle:", "on:", "off:", "del:")):
+        operation, code = action.split(":", 1)
+        if code.startswith("~"):
+            rows = db.list_dynamic_stores(enabled_only=False)
+            code = _route_value(f"admin:{operation}", code, (row["code"] for row in rows))
+        if operation == "del":
+            await _edit(query, *_delete_prompt(chat_id, code, context))
+            return
         store = db.get_dynamic_store(code)
-        if store:
-            new_state = not bool(store.get("enabled", 1))
-            db.set_dynamic_store_enabled(code, new_state)
+        if store and operation in ("on", "off") and bool(store["enabled"]) != (operation == "on"):
+            db.set_dynamic_store_enabled(code, operation == "on")
             refresh_dynamic_stores()
-            text, kb, mode = _build_store_detail(code, lang)
-            await query.edit_message_text(text, reply_markup=kb, parse_mode=mode)
-        return
-
-    if action.startswith("del:"):
-        code = action[len("del:"):]
-        db.delete_dynamic_store(code)
+        await _edit(query, *_build_store_detail(code, lang))
+    elif action.startswith(("confirm:", "cancel:")):
+        operation, token = action.split(":", 1)
+        key = ("delete_store", chat_id)
+        pending = context.user_data.get(key)
+        if pending and pending[0] == token:
+            del context.user_data[key]
+            _, code, updated_at, expires = pending
+            if operation == "cancel":
+                await _edit(query, *_build_store_detail(code, lang))
+                return
+            if expires >= time.monotonic() and db.delete_dynamic_store(code, updated_at=updated_at):
+                refresh_dynamic_stores()
+                result = t("store_deleted_success", lang, code=escape_md_v2(code))
+            else:
+                result = _text("store_delete_expired", lang)
+        else:
+            result = _text("store_delete_expired", lang)
+        text, markup, mode = _build_stores_list_keyboard(lang)
+        await _edit(query, f"{result}\n\n{text}", markup, mode)
+    elif action == "reload":
         refresh_dynamic_stores()
-        await query.answer(f"Store '{code}' deleted.", show_alert=True)
-        text, kb, mode = _build_stores_list_keyboard(lang)
-        await query.edit_message_text(text, reply_markup=kb, parse_mode=mode)
-        return
-
-    if action == "reload":
-        loaded = refresh_dynamic_stores()
-        await query.answer(t("registry_reloaded", lang), show_alert=True)
-        return
-
-    if action == "add_guide":
-        guide_text = (
-            "➕ *Add Dynamic Store Guide*\n\n"
-            "To add a new dynamic store scraper, use the command:\n"
-            "`/addstore <JSON>`\n\n"
-            "Use `/sample_store` to view JSON templates\\.\n"
-            "You can also declare stores in your `.env` file with `STORE_<NAME>`\\."
-        )
-        kb = InlineKeyboardMarkup([
-            [InlineKeyboardButton(t("btn_admin_templates", lang), callback_data="admin:samples")],
-            [InlineKeyboardButton(t("btn_admin_back_menu", lang), callback_data="admin:menu")],
-        ])
-        await query.edit_message_text(guide_text, reply_markup=kb, parse_mode=ParseMode.MARKDOWN_V2)
-        return
-
-    if action == "samples":
-        await sample_store_cmd(query, context)
-        return
-
-    if action == "customer_view":
-        sf = _user_storefront(chat_id)
-        text = t("customer_view_preview_text", lang, storefront=escape_md_v2(_storefront_display(sf, lang)))
-        await query.edit_message_text(
-            text,
-            reply_markup=_admin_customer_keyboard(lang=lang),
-            parse_mode=ParseMode.MARKDOWN_V2,
-        )
-        return
-
-    if action == "back_main":
-        text, kb, mode = _admin_menu_text_and_markup(lang)
-        await query.edit_message_text(
-            text,
-            reply_markup=kb,
-            parse_mode=mode,
-        )
-        return
+        text, markup, mode = _admin_menu_text_and_markup(lang)
+        await _edit(query, f"{t('registry_reloaded', lang)}\n\n{text}", markup, mode)
+    elif action == "add_guide":
+        await _edit(query, _text("store_add_guide", lang), _store_form_markup(lang))
+    elif action == "samples":
+        # The command and button share the same template renderer.
+        await sample_store_cmd(update, context)
+    elif action == "customer_view":
+        sf = _storefront_display(_user_storefront(chat_id), lang)
+        text = t("customer_view_preview_text", lang, storefront=escape_md_v2(sf))
+        await _edit(query, text, _customer_keyboard(True, lang, admin_preview=True))
 
 
 async def _render_category(query, cat_id: int, page: int):
     chat_id = query.message.chat_id
-    lang = _user_lang(chat_id)
-    offset = page * config.PAGE_SIZE
-    products = db.products_in_category(cat_id, offset=offset, limit=config.PAGE_SIZE)
-    total = db.count_products_in_category(cat_id)
-    cat = db.get_category(cat_id)
-    title = cat["breadcrumb"] if cat else ("دسته‌بندی" if lang == "fa" else "Category")
-
-    if total == 0:
-        await query.edit_message_text(
-            t("category_no_products", lang, title=escape_md_v2(title)),
-            parse_mode=ParseMode.MARKDOWN_V2,
-        )
+    lang, sf = _user_lang(chat_id), _user_storefront(chat_id)
+    category = db.get_category(cat_id) if cat_id < 2**63 else None
+    if not category or category["storefront"] != sf:
+        text, markup, mode = _build_categories(chat_id)
+        await _edit(query, f"{_text('category_stale', lang)}\n\n{text}", markup, mode)
         return
 
-    page_label = t("page_label", lang, page=page + 1)
-    body = format_product_list(products, title=f"{title} ({page_label})", lang=lang)
-
-    total_pages = (total + config.PAGE_SIZE - 1) // config.PAGE_SIZE
-    nav_row = []
+    total = db.count_products_in_category(cat_id)
+    page_size = min(20, max(1, config.PAGE_SIZE))
+    total_pages = max(1, (total + page_size - 1) // page_size)
+    page = min(page, total_pages - 1)
+    products = db.products_in_category(cat_id, offset=page * page_size, limit=page_size)
+    title = category["breadcrumb"]
+    storefront = _storefront_display(sf, lang)
+    heading = f"{title} · {storefront}"
+    if total_pages > 1:
+        heading += " · " + t("category_position", lang, page=page + 1, total=total_pages)
+    empty = t("category_no_products", lang, title=escape_md_v2(title))
+    body = format_product_list(products, title=heading, empty_msg=empty, lang=lang)
+    nav = []
     if page > 0:
-        nav_row.append(InlineKeyboardButton(t("btn_prev", lang), callback_data=f"cat:{cat_id}:{page - 1}"))
+        nav.append(_button("btn_prev", f"cat:{cat_id}:{page - 1}", lang))
     if page + 1 < total_pages:
-        nav_row.append(InlineKeyboardButton(t("btn_next", lang), callback_data=f"cat:{cat_id}:{page + 1}"))
-    kb_rows = []
-    if nav_row:
-        kb_rows.append(nav_row)
-    kb_rows.append([InlineKeyboardButton(t("btn_back_categories", lang), callback_data="catnav:root")])
-    reply_markup = InlineKeyboardMarkup(kb_rows)
+        nav.append(_button("btn_next", f"cat:{cat_id}:{page + 1}", lang))
 
-    await query.edit_message_text(
-        body,
-        parse_mode=ParseMode.MARKDOWN_V2,
-        disable_web_page_preview=True,
-        reply_markup=reply_markup,
-    )
+    rows = [nav] if nav else []
+    if page == 0:
+        rows.extend(
+            [InlineKeyboardButton(row["name"], callback_data=f"cat:{row['id']}:0")]
+            for row in db.list_child_categories(cat_id)
+        )
+    if not products:
+        rows.append([_button("btn_storefront", "menu:storefront", lang)])
+    parent = category["parent_id"]
+    back = f"cat:{parent}:0" if parent is not None else "catnav:root"
+    rows.append([_button("btn_back_categories", back, lang), *_home_row(lang)])
+    await _edit(query, body, InlineKeyboardMarkup(rows))
 
 
 # ---------- auto-publish worker ----------
+
+async def initial_catalog_refresh_job(context: ContextTypes.DEFAULT_TYPE):
+    """Give storefronts their first deals shortly after the bot starts."""
+    for code in tuple(STOREFRONTS):
+        async with _scrape_lock:
+            if code in STOREFRONTS and not db.top_discounts(code, limit=1):
+                await _scrape_with_status(code, max_pages=min(config.MAX_PAGES_PER_CATEGORY, 1))
+
 
 async def auto_publish_job(context: ContextTypes.DEFAULT_TYPE):
     """
@@ -1265,19 +1359,11 @@ async def auto_publish_job(context: ContextTypes.DEFAULT_TYPE):
     if _publish_mode() != "auto":
         return
     logger.info("Auto-publish tick: refreshing all storefronts")
-    async with _scrape_lock:
-        for code in STOREFRONTS.keys():
-            try:
-                await scrape_storefront(
-                    code,
-                    max_pages_per_category=config.MAX_PAGES_PER_CATEGORY,
-                    concurrency=config.SCRAPER_CONCURRENCY,
-                )
-                _last_scrape_at[code] = time.time()
-            except Exception:
-                logger.exception("Auto-publish scrape failed for %s", code)
+    await _scrape_all()
     try:
         async with _channel_lock:
+            if _publish_mode() != "auto":
+                return
             posted = await channel.post_qualifying_deals(context.bot)
         logger.info("Auto-publish tick: posted %d product(s)", posted)
     except Exception:
@@ -1288,44 +1374,44 @@ async def auto_publish_job(context: ContextTypes.DEFAULT_TYPE):
 
 async def daily_digest_job(context: ContextTypes.DEFAULT_TYPE):
     logger.info("Running daily digest job")
-    for code in STOREFRONTS.keys():
-        try:
-            await scrape_storefront(
-                code,
-                max_pages_per_category=config.MAX_PAGES_PER_CATEGORY,
-                concurrency=config.SCRAPER_CONCURRENCY,
-            )
-        except Exception:
-            logger.exception("Daily scrape failed for storefront %s", code)
-
-    try:
-        async with _channel_lock:
-            await channel.post_qualifying_deals(context.bot)
-    except Exception:
-        logger.exception("Channel firehose failed during daily digest")
+    _, failed = await _scrape_all()
 
     for sub in db.list_subscribers():
         chat_id = sub["chat_id"]
         lang = _user_lang(chat_id)
-        sf = sub["storefront_pref"]
+        sf = LEGACY_STOREFRONT_CODES.get(sub["storefront_pref"], sub["storefront_pref"])
+        if sf not in STOREFRONTS:
+            sf = _user_storefront(chat_id)
         products = db.top_discounts(sf, limit=config.DIGEST_TOP_N)
         title = t("daily_digest_header", lang, storefront=_storefront_display(sf, lang))
         empty = t("no_deals_found", lang)
+        text = format_product_list(
+            products, title=title, empty_msg=f"*{escape_md_v2(title)}*\n\n{empty}", lang=lang,
+        )
+        if sf in failed:
+            key = "refresh_saved" if products else "refresh_failed_empty"
+            text = f"{_text(key, lang, store_name=_storefront_display(sf, lang))}\n\n{text}"
         try:
             await context.bot.send_message(
                 chat_id=chat_id,
-                text=format_product_list(
-                    products,
-                    title=title,
-                    empty_msg=empty,
-                    lang=lang,
-                ),
+                text=text,
+                reply_markup=InlineKeyboardMarkup([
+                    [_button("btn_digest", "menu:digest", lang)], _home_row(lang),
+                ]),
                 parse_mode=ParseMode.MARKDOWN_V2,
                 disable_web_page_preview=True,
             )
         except Exception:
             logger.exception("Digest send failed for %s", chat_id)
         await asyncio.sleep(0.05)
+
+    if _publish_mode() == "auto":
+        try:
+            async with _channel_lock:
+                if _publish_mode() == "auto":
+                    await channel.post_qualifying_deals(context.bot)
+        except Exception:
+            logger.exception("Channel firehose failed during daily digest")
 
 
 # ---------- entry ----------
@@ -1353,11 +1439,13 @@ def _build_application() -> Application:
     app.add_handler(CommandHandler("delstore", delstore_cmd))
     app.add_handler(CommandHandler("sample_store", sample_store_cmd))
     app.add_handler(CallbackQueryHandler(on_callback))
+    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.TEXT & ~filters.COMMAND, search_reply))
+    app.add_handler(MessageHandler(filters.UpdateType.MESSAGE & filters.COMMAND, _clear_search_on_command), group=-1)
 
-
+    app.job_queue.run_once(initial_catalog_refresh_job, when=1, name="initial_catalog_refresh")
     app.job_queue.run_daily(
         daily_digest_job,
-        time=dt_time(hour=config.DAILY_DIGEST_HOUR, minute=config.DAILY_DIGEST_MINUTE),
+        time=dt_time(hour=config.DAILY_DIGEST_HOUR, minute=config.DAILY_DIGEST_MINUTE, tzinfo=timezone.utc),
         name="daily_discount_digest",
     )
     app.job_queue.run_repeating(

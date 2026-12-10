@@ -112,6 +112,9 @@ def _parse_embedded_deals(html: str, sf: HTTPStorefront) -> ListingPage:
             continue
         candidate = payload.get("productSearchResponse", {}).get("products")
         if isinstance(candidate, list):
+            currency = payload.get("currencyIsoCode")
+            if currency and currency != sf.currency:
+                raise ValueError(f"{sf.code}: unexpected offer currency")
             products = candidate
             break
 

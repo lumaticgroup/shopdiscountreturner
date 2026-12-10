@@ -109,7 +109,7 @@ class GenericAPIStore(StoreScraper):
                 f"{self.code}: unknown storefront {storefront_code!r}"
             )
 
-        products = await self._fetch_all_pages(max_pages_per_category)
+        products, fetch_failed = await self._fetch_all_pages(max_pages_per_category)
         logger.info(
             "%s: parsed %d discounted products", self.code, len(products),
         )
@@ -117,13 +117,12 @@ class GenericAPIStore(StoreScraper):
         if not dry_run:
             db.upsert_products(products)
 
-        return {
-            "categories": 0,
-            "products": len(products),
-            "dry_run": dry_run,
-        }
+        summary = {"categories": 0, "products": len(products), "dry_run": dry_run}
+        if fetch_failed:
+            summary["error"] = "fetch_failed"
+        return summary
 
-    async def _fetch_all_pages(self, max_pages_cap: int) -> list[ScrapedProduct]:
+    async def _fetch_all_pages(self, max_pages_cap: int) -> tuple[list[ScrapedProduct], bool]:
         pagination = self._config.get("pagination") or {}
         param = pagination.get("param")
         start = int(pagination.get("start", 1))
@@ -141,7 +140,7 @@ class GenericAPIStore(StoreScraper):
                         "%s: fetch failed for %s (%s) — stopping",
                         self.code, url, e,
                     )
-                    break
+                    return list(all_products.values()), True
 
                 items = self._extract_items(response)
                 if not items:
@@ -162,7 +161,7 @@ class GenericAPIStore(StoreScraper):
                 # Politeness: don't hammer the site.
                 await asyncio.sleep(random.uniform(1.0, 2.0))
 
-        return list(all_products.values())
+        return list(all_products.values()), False
 
     async def _fetch(self, client: httpx.AsyncClient, url: str) -> Any:
         method = (self._config.get("method") or "GET").upper()

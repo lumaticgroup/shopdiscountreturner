@@ -63,6 +63,10 @@ class DetailEnrichedHTTPStore(StoreScraper):
     ) -> Optional[ScrapedProduct]:
         """Return a qualifying product, or None for a valid non-deal page."""
 
+    def detail_url(self, ref: ListingProductRef) -> str:
+        """Return the read endpoint for the product linked by the listing."""
+        return ref.url
+
     async def scrape(
         self,
         storefront_code: str,
@@ -160,7 +164,10 @@ class DetailEnrichedHTTPStore(StoreScraper):
         async def one(ref: ListingProductRef):
             async with sem:
                 try:
-                    response = await client.get(ref.url)
+                    url = self.detail_url(ref)
+                    if urlsplit(url).hostname != urlsplit(sf.base_url).hostname:
+                        raise ValueError("detail changed host")
+                    response = await client.get(url)
                     response.raise_for_status()
                     if response.url.host != urlsplit(sf.base_url).hostname:
                         raise ValueError("detail changed host")
@@ -172,4 +179,6 @@ class DetailEnrichedHTTPStore(StoreScraper):
         results = await asyncio.gather(*(one(ref) for ref in refs))
         products = [product for product, failed in results if product is not None]
         failures = sum(1 for _, failed in results if failed)
+        if results and failures == len(results):
+            raise ValueError(f"{sf.code}: all product detail requests failed")
         return products, failures
