@@ -1,9 +1,9 @@
 # discount bot
 
 Telegram bot that scrapes discounted products across
-Turkey and UAE storefronts, and custom dynamic stores,
+Turkey, UAE and Saudi storefronts, and custom dynamic stores,
 categorises them, and serves them back through an interactive inline-button UI.
-A daily digest fires at 9am server time, and an auto-publishing firehose posts deals to a Telegram channel.
+A daily digest fires at 09:00 UTC by default, and an auto-publishing firehose posts deals to a Telegram channel.
 
 Storage is SQLite. The `db/` package is a facade — ready to swap for Turso (libsql) without touching the bot.
 
@@ -70,11 +70,11 @@ python bot.py
 | `/start` | Interactive welcome menu & deal browser |
 | `/storefront` | Pick any registered storefront from the table below |
 | `/categories` | Tap through the category tree; paginated results |
-| `/top` | Top 20 biggest discounts today |
+| `/top` | Top 20 available deals by discount |
 | `/outlet` | Outlet / clearance items only |
-| `/search <term>` | Match name or brand |
+| `/search <term>` | Match name or brand. The Search button accepts your next message. |
 | `/discounts` | Force a fresh scrape now (rate-limited) |
-| `/subscribe` / `/unsubscribe` | Daily 9am digest |
+| `/subscribe` / `/unsubscribe` | Daily digest, also available under Settings |
 
 ### Admin Commands
 
@@ -82,7 +82,7 @@ python bot.py
 |---|---|
 | `/admin` | Interactive admin panel (Store management, scrapers reload, channel publishing) |
 | `/addstore <json>` | Add or update a dynamic store scraper directly in chat |
-| `/delstore <code>` | Delete a dynamic store scraper |
+| `/delstore <code>` | Open the confirmation to delete a dynamic store scraper |
 | `/sample_store` | Show copy-pasteable JSON configuration templates for API and Header scrapers |
 | `/publish` | Flush pending deals (≥35%) to the configured Telegram channel |
 | `/admin_login <pwd>` | Authenticate as admin via chat password |
@@ -101,15 +101,28 @@ You can add custom stores without writing new Python code:
 | Shein | `shein_tr` TL; `shein_uae` AED | Browser listing state |
 | Modanisa | `modanisa_tr` TL; `modanisa_uae` **USD** | Visible outlet listing prices; shipping country set per session |
 | Level Shoes | `levelshoes_uae` AED | Women's, men's and kids' footwear listing state |
-| Amazon | `amazon_ae` AED; `amazon_tr` TRY | Goldbox deal cards / embedded discount widget |
+| Amazon | `amazon_ae` AED; `amazon_sa` SAR; `amazon_tr` TRY | Goldbox deal cards / embedded discount widget |
 | Cider | `cider_global` USD | Public Sale collection cards |
+| Decathlon | `decathlon_uae` AED | Public Shopify sale feed with stocked variant prices |
+| Nike | `nike_uae` AED | Sale listing and product-page prices and availability |
 | Ounass | `ounass_uae` AED | Public sale product cards |
 | Banggood | `banggood_global` USD | Browser-rendered FlashDeals cards |
 | LC Waikiki | `lcwaikiki_tr` TRY | Outlet listing cards enriched from product-detail prices |
+| Virgin Megastore | `virgin_uae` AED | Clearance listing and product-page prices and availability |
+| PUMA | `puma_uae` AED | Sale listings and availability for the linked colour |
+| Mumzworld | `mumzworld_uae` AED | Clearance, toys and baby gear with in-stock single-item prices |
+| ELC Toys | `elctoys_uae` AED | Public Shopify offers with stocked variant prices |
+| Clearance.ae | `clearance_uae` AED | Public Shopify clearance feed with stocked variant prices |
+| Faces | `faces_uae` AED | Public sale listing with single-offer prices and stock |
+| SQUATWOLF | `squatwolf_uae` AED | Stocked sizes with an unambiguous comparison price |
+| Under Armour | `underarmour_uae` AED; `underarmour_sa` SAR | Sale grids with product-page checks; first sale page for Saudi Arabia |
+| Jashanmal | `jashanmal_uae` AED | Public Shopify outlet feed with stocked variant prices |
+| Toy Corner | `toycorner_uae` AED | Public WooCommerce Store API with stocked single-item sale prices |
 
 These plugins are discovered automatically and synced into SQLite on startup;
 no manual store registration or schema migration is needed. Restart the bot
-after updating the code. All use the existing `MIN_DISCOUNT_PCT` filter,
+after updating the code. A background job fetches an initial page for stores
+that have no saved deals. All use the existing `MIN_DISCOUNT_PCT` filter,
 category/search queries, subscriptions and channel-post deduplication.
 
 Modanisa quotes UAE orders in USD. The parser validates country and currency
