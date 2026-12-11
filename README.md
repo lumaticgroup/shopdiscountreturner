@@ -153,6 +153,11 @@ Amazon Turkey's public `/n` URL returned an unavailable response during the
 current and basis prices. The Amazon adapter supports both the older Amazon.ae
 deal-card markup and this embedded widget format.
 
+Koton Turkey reads listed SKU prices and stock for six clothing departments.
+It checks both prices on the same variant and follows each department's next
+page. Full-price items keep the catalogue readable but produce no deal.
+Basket promotions do not count towards the configured minimum discount.
+
 Other requested stores were investigated on 2026-10-25 but are **not enabled**:
 
 - Hepsiburada, N11, Namshi, Noon, Sivvi, Temu, DHgate, Boyner, 6thStreet,
@@ -161,10 +166,6 @@ Other requested stores were investigated on 2026-10-25 but are **not enabled**:
   client shells from this environment. These results do not imply permanent
   unavailability from every deployment region.
 - Morhipo redirects to Boyner, so it is not registered as an independent store.
-- Koton exposed catalog or campaign pages, but the inspected cards did not
-  expose a trustworthy original/current price pair. Its visible reductions
-  were coupon or promotion text, so they are not inferred as product
-  discounts.
 - AliExpress: a browser listing was accessible, but the inspected SKU/coupon
   prices did not provide a trustworthy original product price. No discounts are
   inferred from tracking URLs or coupon offers.
