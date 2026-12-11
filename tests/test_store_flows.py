@@ -349,3 +349,40 @@ def test_database_reinitialization_preserves_existing_products_and_preferences()
         assert connection.execute("PRAGMA foreign_key_check").fetchall() == []
         codes = {row[0] for row in connection.execute("SELECT code FROM storefronts")}
         assert codes == set(STOREFRONT_CODES)
+
+
+def test_category_can_be_saved_before_the_first_qualifying_deal():
+    code = "koton_tr"
+    chat_id = 123
+    category_id = db.upsert_category(code, "Kadın", "kadin", "Kadın", 0, None)
+    db.set_storefront_pref(chat_id, code)
+    _, keyboard, _ = bot._build_categories(chat_id)
+    assert any(b.callback_data == f"cat:{category_id}:0"
+               for row in keyboard.inline_keyboard for b in row)
+
+    query = SimpleNamespace(data=f"cat:{category_id}:0",
+                            message=SimpleNamespace(chat_id=chat_id),
+                            answer=AsyncMock(), edit_message_text=AsyncMock())
+    update = SimpleNamespace(callback_query=query)
+    asyncio.run(bot.on_callback(update, SimpleNamespace()))
+    keyboard = query.edit_message_text.call_args.kwargs["reply_markup"]
+    assert any(b.callback_data == f"catpref:set:{category_id}"
+               for row in keyboard.inline_keyboard for b in row)
+
+    query.data = f"catpref:set:{category_id}"
+    asyncio.run(bot.on_callback(update, SimpleNamespace()))
+    db.init_db()
+    assert db.get_category_pref(chat_id, code)["id"] == category_id
+    assert db.get_category_pref(chat_id + 1, code) is None
+    assert not db.set_category_pref(chat_id, "hepsiburada_tr", category_id)
+
+    sf = stores.STOREFRONTS[code]
+    product = ScrapedProduct(product_id="later-sale", storefront=code, name="Dress",
+                             url="https://www.koton.com/dress/", price=50, original_price=100,
+                             discount_pct=50, currency=sf.currency, category_id=category_id)
+    db.upsert_products([product])
+    assert product.url in bot._build_top(chat_id)[0]
+
+    query.data = f"catpref:clear:{category_id}"
+    asyncio.run(bot.on_callback(update, SimpleNamespace()))
+    assert db.get_category_pref(chat_id, code) is None

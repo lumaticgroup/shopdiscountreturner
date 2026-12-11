@@ -336,13 +336,11 @@ def set_category_pref(user_id: int, storefront: str, category_id: int, *, clear:
             )
         else:
             result = c.execute(
-                f"""INSERT INTO user_category_prefs (user_id, storefront, category_id)
+                """INSERT INTO user_category_prefs (user_id, storefront, category_id)
                     SELECT ?, c.storefront, c.id FROM categories c
                      WHERE c.id = ? AND c.storefront = ?
-                       AND EXISTS (SELECT 1 FROM active_products p WHERE p.storefront = c.storefront
-                            AND p.category_id IN ({_CATEGORY_TREE}) AND p.discount_pct > 0)
                     ON CONFLICT(user_id, storefront) DO UPDATE SET category_id = excluded.category_id""",
-                (user_id, category_id, storefront, category_id),
+                (user_id, category_id, storefront),
             )
         return result.rowcount > 0
 

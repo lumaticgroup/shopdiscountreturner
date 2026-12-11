@@ -390,7 +390,9 @@ def _build_top(chat_id: int, outlet_only: bool = False, *, user_id: int | None =
 
 def _build_categories(chat_id: int, *, user_id: int | None = None):
     sf, lang = _user_storefront(chat_id), _user_lang(chat_id)
-    rows = [row for row in db.list_top_categories(sf) if row["product_count"] > 0]
+    all_rows = db.list_top_categories(sf)
+    populated = [row for row in all_rows if row["product_count"] > 0]
+    rows = populated or all_rows
     category = db.get_category_pref(user_id or chat_id, sf)
     title = f"{t('categories_title', lang)} — {escape_md_v2(_storefront_display(sf, lang))}"
     if category:
@@ -399,7 +401,7 @@ def _build_categories(chat_id: int, *, user_id: int | None = None):
         [InlineKeyboardButton(f"{r['name']} ({r['product_count']})", callback_data=f"cat:{r['id']}:0")]
         for r in rows
     ]
-    if not rows:
+    if not populated:
         key = "refresh_source_blocked" if _source_blocked(sf) else "categories_empty"
         title += f"\n\n{_text(key, lang, store_name=_storefront_display(sf, lang))}"
         buttons.extend([
@@ -1375,7 +1377,7 @@ async def _render_category(query, cat_id: int, page: int, *, user_id: int):
     selected = db.get_category_pref(user_id, sf)
     if selected and selected["id"] == cat_id:
         rows.append([_button("btn_clear_category", f"catpref:clear:{cat_id}", lang)])
-    elif total:
+    else:
         rows.append([_button("btn_set_category", f"catpref:set:{cat_id}", lang)])
     if not products:
         rows.append([_button("btn_storefront", "menu:storefront", lang)])
