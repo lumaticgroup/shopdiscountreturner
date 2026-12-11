@@ -21,6 +21,7 @@ logger = logging.getLogger("scraper.editor")
 MARKETS = {
     "trendyol_tr": ("TRENDYOL", "www.trendyol.com", "TL"),
     "hepsiburada_tr": ("HEPSIBURADA", "www.hepsiburada.com", "TRY"),
+    "n11_tr": ("N11", "www.n11.com", "TRY"),
 }
 
 
@@ -43,12 +44,15 @@ def _read_catalogue(html, now):
 
 def _parse_offers(rows, now, market):
     source, host, currency = MARKETS[market]
+    price_sources = (None, "", "NORMAL") if market == "n11_tr" else ("NORMAL",)
     offers = {}
     for row in rows:
         if not isinstance(row, dict):
             continue
         if (row.get("kaynak") != source or row.get("magazaKodu") != source
-                or row.get("fiyatKaynagi") != "NORMAL" or row.get("indirimDurumu") != "DEVAM"):
+                or row.get("fiyatKaynagi") not in price_sources or row.get("indirimDurumu") != "DEVAM"):
+            continue
+        if market == "n11_tr" and (row.get("exstraKampanya") or row.get("promotionName")):
             continue
         current = row.get("guncelFiyat")
         if current != row.get("yeniFiyat"):
@@ -79,11 +83,19 @@ def _parse_offers(rows, now, market):
             if (not pid.isascii() or not pid.isdecimal() or not location.path.endswith("-p-" + pid)
                     or location.path.startswith("/en/")):
                 continue
-        else:
+        elif market == "hepsiburada_tr":
             sku, _, seller = pid.partition("-")
             match = re.search(r"-(?:p|pm)-([A-Z0-9]+)$", location.path)
             if (not match or match[1] != sku or not seller
                     or parse_qs(location.query).get("magaza") != [seller]):
+                continue
+        else:
+            # N11's seller listing ID differs from the product-group ID in
+            # the purchase URL. Retain the original seller-scoped link.
+            sellers = parse_qs(location.query).get("magaza", [])
+            if (not pid.isascii() or not pid.isdecimal()
+                    or not re.fullmatch(r"/urun/[^/]+-[0-9]+", location.path)
+                    or len(sellers) != 1 or not sellers[0].strip()):
                 continue
         category, name = row.get("categoryName"), row.get("name")
         if not isinstance(category, str) or not category.strip() or not isinstance(name, str) or not name.strip():
