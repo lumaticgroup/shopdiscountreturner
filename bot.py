@@ -367,37 +367,48 @@ def _deal_markup(lang: str, *, retry: bool = False, alternatives: bool = False):
     return InlineKeyboardMarkup([*rows, _home_row(lang)])
 
 
-def _build_top(chat_id: int, outlet_only: bool = False):
+def _category_user(update: Update, chat_id: int) -> int:
+    return getattr(getattr(update, "effective_user", None), "id", chat_id)
+
+
+def _category_scope(category: dict | None, lang: str) -> str:
+    return _text("category_scope", lang, category=category["breadcrumb"]) if category else ""
+
+
+def _build_top(chat_id: int, outlet_only: bool = False, *, user_id: int | None = None):
     sf, lang = _user_storefront(chat_id), _user_lang(chat_id)
-    products = db.top_discounts(sf, limit=config.DIGEST_TOP_N, outlet_only=outlet_only)
+    category = db.get_category_pref(user_id or chat_id, sf)
+    products = db.top_discounts(sf, limit=config.DIGEST_TOP_N, outlet_only=outlet_only,
+                               category_id=category["id"] if category else None)
     heading = "outlet_deals_header" if outlet_only else "top_deals_header"
     title = t(heading, lang, storefront=_storefront_display(sf, lang))
     empty = f"*{escape_md_v2(title)}*\n\n{t('no_deals_found', lang)}"
     markup = _deal_markup(lang, alternatives=outlet_only)
-    return format_product_list(products, title, empty, lang), markup, ParseMode.MARKDOWN_V2
+    body = format_product_list(products, title, empty, lang)
+    return "\n\n".join(filter(None, (_category_scope(category, lang), body))), markup, ParseMode.MARKDOWN_V2
 
 
-def _category_keyboard(rows: list[dict], lang: str) -> InlineKeyboardMarkup:
+def _build_categories(chat_id: int, *, user_id: int | None = None):
+    sf, lang = _user_storefront(chat_id), _user_lang(chat_id)
+    rows = [row for row in db.list_top_categories(sf) if row["product_count"] > 0]
+    category = db.get_category_pref(user_id or chat_id, sf)
+    title = f"{t('categories_title', lang)} — {escape_md_v2(_storefront_display(sf, lang))}"
+    if category:
+        title += f"\n\n{_category_scope(category, lang)}"
     buttons = [
         [InlineKeyboardButton(f"{r['name']} ({r['product_count']})", callback_data=f"cat:{r['id']}:0")]
         for r in rows
     ]
-    return InlineKeyboardMarkup([*buttons, _home_row(lang)])
-
-
-def _build_categories(chat_id: int):
-    sf, lang = _user_storefront(chat_id), _user_lang(chat_id)
-    rows = [row for row in db.list_top_categories(sf) if row["product_count"] > 0]
-    title = f"{t('categories_title', lang)} — {escape_md_v2(_storefront_display(sf, lang))}"
     if not rows:
         key = "refresh_source_blocked" if _source_blocked(sf) else "categories_empty"
-        markup = InlineKeyboardMarkup([
+        title += f"\n\n{_text(key, lang, store_name=_storefront_display(sf, lang))}"
+        buttons.extend([
             [_button("btn_storefront", "menu:storefront", lang)],
             [_button("btn_refresh_deals", "menu:discounts", lang)],
-            _home_row(lang),
         ])
-        return f"{title}\n\n{_text(key, lang, store_name=_storefront_display(sf, lang))}", markup, ParseMode.MARKDOWN_V2
-    return title, _category_keyboard(rows, lang), ParseMode.MARKDOWN_V2
+    if category:
+        buttons.append([_button("btn_clear_category", f"catpref:clear:{category['id']}", lang)])
+    return title, InlineKeyboardMarkup([*buttons, _home_row(lang)]), ParseMode.MARKDOWN_V2
 
 
 def _publishing_menu_text_and_markup(lang: str = "fa") -> tuple[str, InlineKeyboardMarkup, ParseMode]:
@@ -449,14 +460,16 @@ async def storefront_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def categories_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    text, markup, mode = _build_categories(update.effective_chat.id)
+    chat_id = update.effective_chat.id
+    text, markup, mode = _build_categories(chat_id, user_id=_category_user(update, chat_id))
     await update.effective_message.reply_text(
         text, reply_markup=markup, parse_mode=mode,
     )
 
 
 async def top_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    text, markup, mode = _build_top(update.effective_chat.id)
+    chat_id = update.effective_chat.id
+    text, markup, mode = _build_top(chat_id, user_id=_category_user(update, chat_id))
     await update.effective_message.reply_text(
         text, reply_markup=markup, parse_mode=mode,
         disable_web_page_preview=True,
@@ -464,7 +477,8 @@ async def top_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def outlet_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    text, markup, mode = _build_top(update.effective_chat.id, outlet_only=True)
+    chat_id = update.effective_chat.id
+    text, markup, mode = _build_top(chat_id, outlet_only=True, user_id=_category_user(update, chat_id))
     await update.effective_message.reply_text(
         text, reply_markup=markup, parse_mode=mode,
         disable_web_page_preview=True,
@@ -485,13 +499,15 @@ async def _start_search(chat, context: ContextTypes.DEFAULT_TYPE, send):
     context.user_data[("search", chat_id)] = (time.monotonic() + _SEARCH_TIMEOUT, prompt.message_id)
 
 
-async def _send_search_results(message, chat_id: int, term: str):
+async def _send_search_results(message, chat_id: int, term: str, *, user_id: int | None = None):
     lang, sf = _user_lang(chat_id), _user_storefront(chat_id)
     scope = t("storefront_label", lang, storefront=escape_md_v2(_storefront_display(sf, lang)))
+    category = db.get_category_pref(user_id or chat_id, sf)
     if len(term) > 120:
         body = _text("search_too_long", lang)
     else:
-        products = db.search_products(sf, term, limit=config.DIGEST_TOP_N)
+        products = db.search_products(sf, term, limit=config.DIGEST_TOP_N,
+                                      category_id=category["id"] if category else None)
         body = format_product_list(
             products,
             title=t("search_query_heading", lang, term=term),
@@ -505,7 +521,8 @@ async def _send_search_results(message, chat_id: int, term: str):
         _home_row(lang),
     ])
     await message.reply_text(
-        f"{scope}\n\n{body}", parse_mode=ParseMode.MARKDOWN_V2,
+        "\n\n".join(filter(None, (scope, _category_scope(category, lang), body))),
+        parse_mode=ParseMode.MARKDOWN_V2,
         reply_markup=markup, disable_web_page_preview=True,
     )
 
@@ -517,7 +534,7 @@ async def search_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await _start_search(update.effective_chat, context, update.effective_message.reply_text)
         return
     context.user_data.pop(("search", chat_id), None)
-    await _send_search_results(update.effective_message, chat_id, term)
+    await _send_search_results(update.effective_message, chat_id, term, user_id=_category_user(update, chat_id))
 
 
 async def _clear_search_on_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -550,11 +567,12 @@ async def search_reply(update: Update, context: ContextTypes.DEFAULT_TYPE):
             ]),
         )
         return
-    await _send_search_results(message, chat.id, term)
+    await _send_search_results(message, chat.id, term, user_id=_category_user(update, chat.id))
 
 
-async def _execute_discounts(bot, chat_id: int, query=None):
+async def _execute_discounts(bot, chat_id: int, query=None, *, user_id: int | None = None):
     sf, lang = _user_storefront(chat_id), _user_lang(chat_id)
+    category = db.get_category_pref(user_id or chat_id, sf)
     store_name = _storefront_display(sf, lang)
     status_message = None
 
@@ -596,7 +614,7 @@ async def _execute_discounts(bot, chat_id: int, query=None):
                     _spawn_channel_firehose(bot)
                 result_key = "refresh_fresh"
 
-    products = db.top_discounts(sf, limit=config.DIGEST_TOP_N)
+    products = db.top_discounts(sf, limit=config.DIGEST_TOP_N, category_id=category["id"] if category else None)
     if failed and _source_blocked(sf):
         result_key = "refresh_source_blocked"
     elif failed:
@@ -609,12 +627,16 @@ async def _execute_discounts(bot, chat_id: int, query=None):
         body = _text("refresh_no_deals", lang)
     else:
         body = ""
-    await show("\n\n".join(filter(None, (status, body))), _deal_markup(lang, retry=failed))
+    await show("\n\n".join(filter(None, (status, _category_scope(category, lang), body))),
+               _deal_markup(lang, retry=failed))
 
 
 async def discounts_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Trigger an on-demand scrape (rate-limited) then show top results."""
-    context.application.create_task(_execute_discounts(context.bot, update.effective_chat.id), update=update)
+    chat_id = update.effective_chat.id
+    context.application.create_task(
+        _execute_discounts(context.bot, chat_id, user_id=_category_user(update, chat_id)), update=update,
+    )
 
 
 def _digest_view(chat_id: int):
@@ -1107,15 +1129,30 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data.startswith("cat:"):
         parts = data.split(":")
         if len(parts) in (2, 3) and all(part.isascii() and part.isdecimal() for part in parts[1:]):
-            await _render_category(q, int(parts[1]), int(parts[2]) if len(parts) == 3 else 0)
+            await _render_category(q, int(parts[1]), int(parts[2]) if len(parts) == 3 else 0,
+                                   user_id=_category_user(update, chat_id))
             return
+
+    if data.startswith("catpref:"):
+        action, _, target = data[len("catpref:"):].partition(":")
+        user_id, sf = _category_user(update, chat_id), _user_storefront(chat_id)
+        saved = (
+            action in ("set", "clear") and target.isascii() and target.isdecimal() and int(target) < 2**63
+            and db.set_category_pref(user_id, sf, int(target), clear=action == "clear")
+        )
+        text, markup, mode = _build_categories(chat_id, user_id=user_id)
+        if not saved:
+            text = f"{_text('category_stale', lang)}\n\n{text}"
+        await _edit(q, text, markup, mode)
+        return
 
     if data.startswith("catnav:"):
         target = data[len("catnav:"):]
+        user_id = _category_user(update, chat_id)
         if target.isascii() and target.isdecimal():
-            await _render_category(q, int(target), 0)
+            await _render_category(q, int(target), 0, user_id=user_id)
         else:
-            await _edit(q, *_build_categories(chat_id))
+            await _edit(q, *_build_categories(chat_id, user_id=user_id))
         return
 
     await _edit(q, _text("stale_button", lang), InlineKeyboardMarkup([_home_row(lang)]))
@@ -1124,15 +1161,16 @@ async def on_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def _handle_menu(update: Update, context: ContextTypes.DEFAULT_TYPE, chat_id: int, action: str) -> None:
     q = update.callback_query
     lang = _user_lang(chat_id)
+    user_id = _category_user(update, chat_id)
     if action == "home":
         if not db.get_language_pref(chat_id):
             await _edit(q, t("lang_picker_prompt", "fa"), _language_keyboard())
         else:
             await _edit(q, *_home_content(chat_id, q.from_user.first_name))
     elif action in ("top", "outlet"):
-        await _edit(q, *_build_top(chat_id, outlet_only=action == "outlet"))
+        await _edit(q, *_build_top(chat_id, outlet_only=action == "outlet", user_id=user_id))
     elif action == "categories":
-        await _edit(q, *_build_categories(chat_id))
+        await _edit(q, *_build_categories(chat_id, user_id=user_id))
     elif action == "storefront":
         await _edit(q, *_build_storefront_picker(chat_id))
     elif action == "language":
@@ -1151,7 +1189,7 @@ async def _handle_menu(update: Update, context: ContextTypes.DEFAULT_TYPE, chat_
             db.remove_subscriber(chat_id)
         await _edit(q, *_digest_view(chat_id))
     elif action == "discounts":
-        context.application.create_task(_execute_discounts(context.bot, chat_id, q), update=update)
+        context.application.create_task(_execute_discounts(context.bot, chat_id, q, user_id=user_id), update=update)
     elif action == "search":
         await _start_search(q.message.chat, context, q.message.reply_text)
     elif action == "publish":
@@ -1213,8 +1251,10 @@ async def _scrape_with_status(code: str, *, max_pages: int | None = None) -> boo
 
 async def _scrape_all() -> tuple[int, list[str]]:
     succeeded, failed = 0, []
-    async with _scrape_lock:
-        for code in tuple(STOREFRONTS):
+    for code in tuple(STOREFRONTS):
+        async with _scrape_lock:
+            if code not in STOREFRONTS:
+                continue
             if await _scrape_with_status(code):
                 succeeded += 1
             else:
@@ -1299,12 +1339,12 @@ async def _handle_admin_action(context, update, chat_id: int, action: str) -> No
         await _edit(query, text, _customer_keyboard(True, lang, admin_preview=True))
 
 
-async def _render_category(query, cat_id: int, page: int):
+async def _render_category(query, cat_id: int, page: int, *, user_id: int):
     chat_id = query.message.chat_id
     lang, sf = _user_lang(chat_id), _user_storefront(chat_id)
     category = db.get_category(cat_id) if cat_id < 2**63 else None
     if not category or category["storefront"] != sf:
-        text, markup, mode = _build_categories(chat_id)
+        text, markup, mode = _build_categories(chat_id, user_id=user_id)
         await _edit(query, f"{_text('category_stale', lang)}\n\n{text}", markup, mode)
         return
 
@@ -1327,11 +1367,16 @@ async def _render_category(query, cat_id: int, page: int):
         nav.append(_button("btn_next", f"cat:{cat_id}:{page + 1}", lang))
 
     rows = [nav] if nav else []
-    if page == 0:
-        rows.extend(
-            [InlineKeyboardButton(row["name"], callback_data=f"cat:{row['id']}:0")]
-            for row in db.list_child_categories(cat_id)
-        )
+    children = db.list_child_categories(cat_id)
+    rows.extend(
+        [InlineKeyboardButton(row["name"], callback_data=f"cat:{row['id']}:0")]
+        for row in children[page * page_size:(page + 1) * page_size]
+    )
+    selected = db.get_category_pref(user_id, sf)
+    if selected and selected["id"] == cat_id:
+        rows.append([_button("btn_clear_category", f"catpref:clear:{cat_id}", lang)])
+    elif total:
+        rows.append([_button("btn_set_category", f"catpref:set:{cat_id}", lang)])
     if not products:
         rows.append([_button("btn_storefront", "menu:storefront", lang)])
     parent = category["parent_id"]
@@ -1370,6 +1415,14 @@ async def auto_publish_job(context: ContextTypes.DEFAULT_TYPE):
         logger.exception("Auto-publish channel drain failed")
 
 
+async def scheduled_catalog_job(context: ContextTypes.DEFAULT_TYPE):
+    """Refresh the bot catalog at the configured interval in both channel modes."""
+    if _publish_mode() == "auto":
+        await auto_publish_job(context)
+    else:
+        await _scrape_all()
+
+
 # ---------- daily digest ----------
 
 async def daily_digest_job(context: ContextTypes.DEFAULT_TYPE):
@@ -1382,12 +1435,16 @@ async def daily_digest_job(context: ContextTypes.DEFAULT_TYPE):
         sf = LEGACY_STOREFRONT_CODES.get(sub["storefront_pref"], sub["storefront_pref"])
         if sf not in STOREFRONTS:
             sf = _user_storefront(chat_id)
-        products = db.top_discounts(sf, limit=config.DIGEST_TOP_N)
+        category = db.get_category_pref(chat_id, sf)
+        products = db.top_discounts(sf, limit=config.DIGEST_TOP_N,
+                                   category_id=category["id"] if category else None)
         title = t("daily_digest_header", lang, storefront=_storefront_display(sf, lang))
         empty = t("no_deals_found", lang)
         text = format_product_list(
             products, title=title, empty_msg=f"*{escape_md_v2(title)}*\n\n{empty}", lang=lang,
         )
+        if category:
+            text = f"{_category_scope(category, lang)}\n\n{text}"
         if sf in failed:
             key = "refresh_saved" if products else "refresh_failed_empty"
             text = f"{_text(key, lang, store_name=_storefront_display(sf, lang))}\n\n{text}"
@@ -1449,7 +1506,7 @@ def _build_application() -> Application:
         name="daily_discount_digest",
     )
     app.job_queue.run_repeating(
-        auto_publish_job,
+        scheduled_catalog_job,
         interval=config.AUTO_PUBLISH_INTERVAL_MINUTES * 60,
         first=config.AUTO_PUBLISH_INTERVAL_MINUTES * 60,
         name="auto_publish",

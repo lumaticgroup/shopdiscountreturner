@@ -12,7 +12,9 @@ import db
 from scraper.base import Storefront, StoreScraper
 from scraper.categories import is_outlet_category
 
+from .._browser import EdgeBlocked
 from . import api, browser, categories as cat_mod
+from .indirim import scrape_editor_offers
 from .storefronts import LEGACY_CODES as LEGACY_STOREFRONT_CODES  # noqa: F401 — picked up by registry discovery
 from .storefronts import STOREFRONTS as _TR_STOREFRONTS
 
@@ -41,6 +43,15 @@ class TrendyolStore(StoreScraper):
             sf.display_name, sf.storefront_id, sf.culture,
         )
 
+        try:
+            return await self._scrape_direct(sf, max_pages_per_category, concurrency, dry_run)
+        except EdgeBlocked:
+            if sf.code != "trendyol_tr" or max_pages_per_category < 1:
+                raise
+            logger.info("Reading Turkish offers checked by İndirim Uzmanı")
+            return await scrape_editor_offers(sf, dry_run=dry_run)
+
+    async def _scrape_direct(self, sf, max_pages_per_category, concurrency, dry_run):
         async with browser.PlaywrightSession(concurrency=concurrency) as pw:
             nav_props = await pw.warm_storefront(sf)
             top_categories = cat_mod.parse_top_level_from_nav_props(nav_props, sf)

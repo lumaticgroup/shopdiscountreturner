@@ -26,6 +26,13 @@ CREATE TABLE IF NOT EXISTS categories (
 CREATE INDEX IF NOT EXISTS idx_categories_parent ON categories(parent_id);
 CREATE INDEX IF NOT EXISTS idx_categories_storefront ON categories(storefront, depth);
 
+CREATE TABLE IF NOT EXISTS user_category_prefs (
+    user_id INTEGER NOT NULL,
+    storefront TEXT NOT NULL REFERENCES storefronts(code) ON DELETE CASCADE,
+    category_id INTEGER NOT NULL REFERENCES categories(id) ON DELETE CASCADE,
+    PRIMARY KEY (user_id, storefront)
+);
+
 CREATE TABLE IF NOT EXISTS products (
     product_id TEXT NOT NULL,
     storefront TEXT NOT NULL REFERENCES storefronts(code),
@@ -47,6 +54,22 @@ CREATE INDEX IF NOT EXISTS idx_products_discount ON products(storefront, discoun
 CREATE INDEX IF NOT EXISTS idx_products_category ON products(category_id, discount_pct DESC);
 CREATE INDEX IF NOT EXISTS idx_products_last_seen ON products(last_seen);
 CREATE INDEX IF NOT EXISTS idx_products_outlet ON products(storefront, is_outlet, discount_pct DESC);
+
+-- A secondary-source offer is visible only while its price check is current.
+CREATE TABLE IF NOT EXISTS offer_expirations (
+    storefront TEXT NOT NULL,
+    product_id TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    PRIMARY KEY (storefront, product_id),
+    FOREIGN KEY (storefront, product_id) REFERENCES products(storefront, product_id) ON DELETE CASCADE
+);
+
+CREATE VIEW IF NOT EXISTS active_products AS
+    SELECT p.* FROM products p WHERE NOT EXISTS (
+        SELECT 1 FROM offer_expirations e
+        WHERE e.storefront = p.storefront AND e.product_id = p.product_id
+          AND e.expires_at <= CAST(strftime('%s', 'now') AS INTEGER)
+    );
 
 CREATE TABLE IF NOT EXISTS price_history (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

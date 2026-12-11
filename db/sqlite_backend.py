@@ -132,7 +132,7 @@ def list_top_categories(storefront: str) -> list[dict]:
     with _conn() as c:
         rows = c.execute(
             """SELECT c.id, c.name, c.breadcrumb,
-                      (SELECT COUNT(*) FROM products p
+                      (SELECT COUNT(*) FROM active_products p
                         WHERE p.category_id IN (
                             WITH RECURSIVE sub(id) AS (
                                 SELECT c.id
@@ -152,7 +152,17 @@ def list_top_categories(storefront: str) -> list[dict]:
 def list_child_categories(parent_id: int) -> list[dict]:
     with _conn() as c:
         rows = c.execute(
-            "SELECT id, name, breadcrumb FROM categories WHERE parent_id = ? ORDER BY name",
+            """SELECT c.id, c.name, c.breadcrumb FROM categories c
+                WHERE c.parent_id = ? AND EXISTS (
+                    WITH RECURSIVE sub(id) AS (
+                        SELECT c.id
+                        UNION ALL
+                        SELECT child.id FROM categories child JOIN sub ON child.parent_id = sub.id
+                    )
+                    SELECT 1 FROM active_products p
+                     WHERE p.category_id IN (SELECT id FROM sub) AND p.discount_pct > 0
+                )
+                ORDER BY c.name""",
             (parent_id,),
         ).fetchall()
         return [dict(r) for r in rows]
@@ -169,13 +179,20 @@ def get_category(category_id: int) -> Optional[dict]:
 
 # ---------- Products ----------
 
-def upsert_products(products: list) -> None:
+def upsert_products(products: list, *, snapshot_store: Optional[str] = None,
+                    expirations: Optional[dict] = None) -> None:
     """Upsert products; append to price_history only when price/discount changed."""
-    if not products:
+    if snapshot_store is not None and (
+        expirations is None or any(p.storefront != snapshot_store or p.product_id not in expirations for p in products)
+    ):
+        raise ValueError("Incomplete secondary-source snapshot")
+    if not products and snapshot_store is None:
         return
     now = datetime.now(timezone.utc).isoformat()
     today = now[:10]
     with _conn() as c:
+        if snapshot_store is not None:
+            c.execute("UPDATE offer_expirations SET expires_at = 0 WHERE storefront = ?", (snapshot_store,))
         for p in products:
             prev = c.execute(
                 "SELECT price, discount_pct FROM products WHERE storefront = ? AND product_id = ?",
@@ -204,6 +221,12 @@ def upsert_products(products: list) -> None:
                     p.category_id, 1 if p.is_outlet else 0, now, now,
                 ),
             )
+            if snapshot_store is not None:
+                c.execute("INSERT OR REPLACE INTO offer_expirations VALUES (?, ?, ?)",
+                          (p.storefront, p.product_id, expirations[p.product_id]))
+            else:
+                c.execute("DELETE FROM offer_expirations WHERE storefront = ? AND product_id = ?",
+                          (p.storefront, p.product_id))
             changed = (
                 prev is None
                 or prev["price"] != p.price
@@ -222,14 +245,26 @@ def _rows_to_products(rows) -> list[dict]:
     return [dict(r) for r in rows]
 
 
-def top_discounts(storefront: str, limit: int = 20, outlet_only: bool = False) -> list[dict]:
+_CATEGORY_TREE = """WITH RECURSIVE sub(id) AS (
+    SELECT ?
+    UNION ALL
+    SELECT c.id FROM categories c JOIN sub ON c.parent_id = sub.id
+) SELECT id FROM sub"""
+
+
+def top_discounts(
+    storefront: str, limit: int = 20, outlet_only: bool = False, *, category_id: Optional[int] = None,
+) -> list[dict]:
     q = """SELECT p.*, c.breadcrumb AS category_breadcrumb
-             FROM products p
+             FROM active_products p
              LEFT JOIN categories c ON c.id = p.category_id
             WHERE p.storefront = ? AND p.discount_pct > 0"""
     params: list = [storefront]
     if outlet_only:
         q += " AND p.is_outlet = 1"
+    if category_id is not None:
+        q += f" AND p.category_id IN ({_CATEGORY_TREE})"
+        params.append(category_id)
     q += " ORDER BY p.discount_pct DESC, p.last_seen DESC LIMIT ?"
     params.append(limit)
     with _conn() as c:
@@ -239,15 +274,10 @@ def top_discounts(storefront: str, limit: int = 20, outlet_only: bool = False) -
 def products_in_category(category_id: int, offset: int = 0, limit: int = 10) -> list[dict]:
     with _conn() as c:
         rows = c.execute(
-            """WITH RECURSIVE sub(id) AS (
-                    SELECT ?
-                    UNION ALL
-                    SELECT c.id FROM categories c JOIN sub ON c.parent_id = sub.id
-               )
-               SELECT p.*, cat.breadcrumb AS category_breadcrumb
-                 FROM products p
+            f"""SELECT p.*, cat.breadcrumb AS category_breadcrumb
+                 FROM active_products p
                  LEFT JOIN categories cat ON cat.id = p.category_id
-                WHERE p.category_id IN (SELECT id FROM sub) AND p.discount_pct > 0
+                WHERE p.category_id IN ({_CATEGORY_TREE}) AND p.discount_pct > 0
                 ORDER BY p.discount_pct DESC LIMIT ? OFFSET ?""",
             (category_id, limit, offset),
         ).fetchall()
@@ -257,35 +287,64 @@ def products_in_category(category_id: int, offset: int = 0, limit: int = 10) -> 
 def count_products_in_category(category_id: int) -> int:
     with _conn() as c:
         r = c.execute(
-            """WITH RECURSIVE sub(id) AS (
-                    SELECT ?
-                    UNION ALL
-                    SELECT c.id FROM categories c JOIN sub ON c.parent_id = sub.id
-               )
-               SELECT COUNT(*) AS n FROM products
-                WHERE category_id IN (SELECT id FROM sub) AND discount_pct > 0""",
+            f"""SELECT COUNT(*) AS n FROM active_products
+                 WHERE category_id IN ({_CATEGORY_TREE}) AND discount_pct > 0""",
             (category_id,),
         ).fetchone()
         return r["n"]
 
 
-def search_products(storefront: str, term: str, limit: int = 20) -> list[dict]:
+def search_products(
+    storefront: str, term: str, limit: int = 20, *, category_id: Optional[int] = None,
+) -> list[dict]:
     escaped = term.lower().replace("!", "!!").replace("%", "!%").replace("_", "!_")
     like = f"%{escaped}%"
+    q = """SELECT p.*, c.breadcrumb AS category_breadcrumb
+             FROM active_products p
+             LEFT JOIN categories c ON c.id = p.category_id
+            WHERE p.storefront = ? AND p.discount_pct > 0
+              AND (LOWER(p.name) LIKE ? ESCAPE '!' OR LOWER(p.brand) LIKE ? ESCAPE '!')"""
+    params: list = [storefront, like, like]
+    if category_id is not None:
+        q += f" AND p.category_id IN ({_CATEGORY_TREE})"
+        params.append(category_id)
     with _conn() as c:
-        rows = c.execute(
-            """SELECT p.*, c.breadcrumb AS category_breadcrumb
-                 FROM products p
-                 LEFT JOIN categories c ON c.id = p.category_id
-                WHERE p.storefront = ? AND p.discount_pct > 0
-                  AND (LOWER(p.name) LIKE ? ESCAPE '!' OR LOWER(p.brand) LIKE ? ESCAPE '!')
-                ORDER BY p.discount_pct DESC LIMIT ?""",
-            (storefront, like, like, limit),
-        ).fetchall()
+        rows = c.execute(q + " ORDER BY p.discount_pct DESC LIMIT ?", (*params, limit)).fetchall()
         return _rows_to_products(rows)
 
 
 # ---------- Subscribers / prefs ----------
+
+def get_category_pref(user_id: int, storefront: str) -> Optional[dict]:
+    with _conn() as c:
+        row = c.execute(
+            """SELECT cat.id, cat.breadcrumb
+                 FROM user_category_prefs pref
+                 JOIN categories cat ON cat.id = pref.category_id AND cat.storefront = pref.storefront
+                WHERE pref.user_id = ? AND pref.storefront = ?""",
+            (user_id, storefront),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def set_category_pref(user_id: int, storefront: str, category_id: int, *, clear: bool = False) -> bool:
+    with _conn() as c:
+        if clear:
+            result = c.execute(
+                "DELETE FROM user_category_prefs WHERE user_id = ? AND storefront = ? AND category_id = ?",
+                (user_id, storefront, category_id),
+            )
+        else:
+            result = c.execute(
+                f"""INSERT INTO user_category_prefs (user_id, storefront, category_id)
+                    SELECT ?, c.storefront, c.id FROM categories c
+                     WHERE c.id = ? AND c.storefront = ?
+                       AND EXISTS (SELECT 1 FROM active_products p WHERE p.storefront = c.storefront
+                            AND p.category_id IN ({_CATEGORY_TREE}) AND p.discount_pct > 0)
+                    ON CONFLICT(user_id, storefront) DO UPDATE SET category_id = excluded.category_id""",
+                (user_id, category_id, storefront, category_id),
+            )
+        return result.rowcount > 0
 
 def add_subscriber(chat_id: int) -> None:
     with _conn() as c:
@@ -366,7 +425,7 @@ def list_channel_candidates(min_discount_pct: int) -> list[dict]:
                       p.image_url, p.price, p.original_price, p.discount_pct,
                       p.currency, p.is_outlet,
                       cat.breadcrumb AS category_breadcrumb
-                 FROM products p
+                 FROM active_products p
                  LEFT JOIN categories cat ON cat.id = p.category_id
                  LEFT JOIN channel_posts cp
                         ON cp.storefront = p.storefront
@@ -645,7 +704,7 @@ def get_products_by_ids(pairs: list[tuple[str, str]]) -> list[dict]:
     with _conn() as c:
         rows = c.execute(
             f"""SELECT p.*, cat.breadcrumb AS category_breadcrumb
-                  FROM products p
+                  FROM active_products p
                   LEFT JOIN categories cat ON cat.id = p.category_id
                  WHERE (p.storefront, p.product_id) IN ({placeholders})""",
             flat,

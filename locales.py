@@ -532,6 +532,18 @@ STRINGS: dict[str, dict[str, str]] = {
         "fa": "صفحه {page} از {total}",
         "en": "Page {page} of {total}",
     },
+    "category_scope": {
+        "fa": "دستهٔ انتخاب‌شده: {category}",
+        "en": "Selected category: {category}",
+    },
+    "btn_set_category": {
+        "fa": "ذخیرهٔ این دسته برای من",
+        "en": "Save this category for me",
+    },
+    "btn_clear_category": {
+        "fa": "نمایش همهٔ دسته‌ها",
+        "en": "Show all categories",
+    },
     "category_stale": {
         "fa": "این دسته برای فروشگاه فعلی در دسترس نیست. یک دسته دیگر را انتخاب کنید.",
         "en": "This category is unavailable for your current store. Choose another category.",

@@ -35,6 +35,7 @@ class ShopifyCollectionStore(HTTPListingStore):
             raise ValueError(f"{sf.code}: missing Shopify collection products")
 
         products, raw_ids = [], set()
+        category_names = {}
         for item in items:
             if not isinstance(item, dict) or not isinstance(item.get("id"), int):
                 continue
@@ -72,6 +73,9 @@ class ShopifyCollectionStore(HTTPListingStore):
                 image_url=absolute_url(image.get("src") if isinstance(image, dict) else None, sf.base_url),
                 currency=sf.currency,
             ))
+            product_type = item.get("product_type")
+            if isinstance(product_type, str):
+                category_names[product_id] = product_type
 
         location = urlsplit(url)
         page = int(parse_qs(location.query).get("page", ["1"])[0])
@@ -79,4 +83,4 @@ class ShopifyCollectionStore(HTTPListingStore):
         if len(items) == _PAGE_SIZE:
             query = urlencode({"limit": _PAGE_SIZE, "page": page + 1})
             next_url = location._replace(query=query).geturl()
-        return ListingPage(products, raw_ids, next_url)
+        return ListingPage(products, raw_ids, next_url, category_names)

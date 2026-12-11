@@ -33,6 +33,7 @@ class ToyCornerStore(HTTPListingStore):
             raise ValueError(f"{sf.code}: unexpected catalog currency")
 
         products, raw_ids = [], set()
+        category_names = {}
         for item in items:
             if not isinstance(item.get("id"), int):
                 continue
@@ -62,13 +63,18 @@ class ToyCornerStore(HTTPListingStore):
                 image_url=absolute_url(image.get("src"), sf.base_url), price=sale, original_price=was,
                 discount_pct=pct, currency=sf.currency,
             ))
+            categories = item.get("categories")
+            if isinstance(categories, list) and len(categories) == 1 and isinstance(categories[0], dict):
+                category = categories[0].get("name")
+                if isinstance(category, str):
+                    category_names[product_id] = unescape(category)
         next_url = None
         if len(items) == _PAGE_SIZE:
             location = urlsplit(url)
             query = parse_qs(location.query)
             query["page"] = [str(int(query.get("page", ["1"])[0]) + 1)]
             next_url = location._replace(query=urlencode(query, doseq=True)).geturl()
-        return ListingPage(products, raw_ids, next_url)
+        return ListingPage(products, raw_ids, next_url, category_names)
 
 
 store = ToyCornerStore()

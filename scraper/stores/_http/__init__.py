@@ -4,7 +4,7 @@ import asyncio
 import logging
 import math
 from abc import abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Optional
@@ -32,6 +32,7 @@ class ListingPage:
     products: list[ScrapedProduct]
     raw_ids: set[str]
     next_url: Optional[str] = None
+    category_names: dict[str, str] = field(default_factory=dict)
 
 
 def absolute_url(value: Optional[str], base_url: str) -> Optional[str]:
@@ -117,6 +118,7 @@ class HTTPListingStore(StoreScraper):
 
         kept_ids: set[str] = set()
         raw_ids: set[str] = set()
+        classified: dict[str, tuple[Optional[int], bool]] = {}
         category_count = 0
         fetched_pages = 0
         if max_pages_per_category < 1:
@@ -133,6 +135,8 @@ class HTTPListingStore(StoreScraper):
                 seen_ids: set[str] = set()
                 seen_urls: set[str] = set()
                 category_id = None
+                subcategories: dict[str, int] = {}
+                outlet = is_outlet_category(name, path)
                 for _ in range(max_pages_per_category):
                     if url in seen_urls:
                         break
@@ -159,7 +163,22 @@ class HTTPListingStore(StoreScraper):
                     products = [p for p in page.products if p.product_id in new_ids]
                     for product in products:
                         product.category_id = category_id
-                        product.is_outlet |= is_outlet_category(name, path)
+                        product.is_outlet |= outlet
+                        label = " ".join(page.category_names.get(product.product_id, "").split())
+                        if not dry_run and category_id is not None and 0 < len(label) <= 80:
+                            if label not in subcategories:
+                                subcategories[label] = db.upsert_category(
+                                    storefront=sf.code, name=label, slug=slugify(label),
+                                    breadcrumb=f"{name} > {label}", depth=1, parent_id=category_id,
+                                )
+                            product.category_id = subcategories[label]
+                        # A store can provide specific listings before a catch-all.
+                        # Keep the first category even when refreshing the price from a later listing.
+                        first_id, first_outlet = classified.setdefault(
+                            product.product_id, (product.category_id, product.is_outlet),
+                        )
+                        product.category_id = first_id
+                        product.is_outlet |= first_outlet
                     if not dry_run:
                         db.upsert_products(products)
                     seen_ids.update(page.raw_ids)

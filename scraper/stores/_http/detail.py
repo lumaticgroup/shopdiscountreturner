@@ -46,6 +46,7 @@ class DetailEnrichedHTTPStore(StoreScraper):
 
     _storefronts: tuple[HTTPStorefront, ...] = ()
     detail_limit = 24
+    detail_timeout = 15.0
 
     @property
     def storefronts(self) -> list[Storefront]:
@@ -167,7 +168,7 @@ class DetailEnrichedHTTPStore(StoreScraper):
                     url = self.detail_url(ref)
                     if urlsplit(url).hostname != urlsplit(sf.base_url).hostname:
                         raise ValueError("detail changed host")
-                    response = await client.get(url)
+                    response = await asyncio.wait_for(client.get(url), timeout=self.detail_timeout)
                     response.raise_for_status()
                     if response.url.host != urlsplit(sf.base_url).hostname:
                         raise ValueError("detail changed host")

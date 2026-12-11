@@ -213,6 +213,43 @@ def test_modanisa_country_form_runs_before_listing(monkeypatch):
     assert {p["currency"] for p in db.top_discounts("modanisa_uae")} == {"USD"}
 
 
+def test_overlapping_listing_keeps_specific_category(monkeypatch):
+    sf = replace(STOREFRONTS["levelshoes_uae"], listings=(
+        ("Women's Shoes", "/women/shoes"), ("Sale", "/sale"),
+    ))
+    monkeypatch.setattr(levelshoes, "STOREFRONTS", {sf.code: sf})
+    data = discounted_level_state()
+    mock_client(monkeypatch, lambda request: httpx.Response(200, text=level_html(data)))
+
+    run_scrape(levelshoes.LevelShoesStore())
+
+    assert {row["category_breadcrumb"] for row in db.top_discounts(sf.code)} == {"Women's Shoes"}
+    assert {row["name"]: row["product_count"] for row in db.list_top_categories(sf.code)} == {
+        "Sale": 0, "Women's Shoes": len(db.top_discounts(sf.code)),
+    }
+
+
+def test_shopify_assigns_official_product_type_below_existing_sale_category(monkeypatch):
+    store = store_for_storefront("decathlon_uae")
+    sf, = store.storefronts
+    data = {"products": [{
+        "id": 99, "title": "Running shoe", "handle": "running-shoe", "product_type": "Running Shoes",
+        "variants": [{"id": 101, "available": True, "price": "35.00", "compare_at_price": "69.00"}],
+    }]}
+
+    def handler(request):
+        body = json.dumps(data) if request.url.path.endswith(".json") else 'Shopify.currency = {"active":"AED"}'
+        return httpx.Response(200, text=body)
+
+    mock_client(monkeypatch, handler)
+    root_id = db.upsert_category(sf.code, "Sale", "sale", "Sale", 0, None)
+    run_scrape(store)
+
+    child, = db.list_child_categories(root_id)
+    assert child["breadcrumb"] == "Sale > Running Shoes"
+    assert db.top_discounts(sf.code, category_id=root_id)[0]["category_id"] == child["id"]
+
+
 def test_retry_honors_server_delay_and_has_a_limit(monkeypatch):
     store = one_listing(monkeypatch)
     calls = []

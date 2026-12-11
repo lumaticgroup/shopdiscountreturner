@@ -6,6 +6,7 @@ SQLite is real and isolated; Telegram and retailer calls never leave the tests.
 import asyncio
 import json
 import sqlite3
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -103,6 +104,83 @@ def test_store_selection_updates_browsing_and_subscription(code, lang):
     assert keyboard.inline_keyboard[0][0].callback_data == f"cat:{product.category_id}:0"
     assert db.search_products(code, "Shoes")[0]["product_id"] == product.product_id
 
+    query.data = f"cat:{product.category_id}:0"
+    asyncio.run(bot.on_callback(SimpleNamespace(callback_query=query), SimpleNamespace()))
+    markup = query.edit_message_text.call_args.kwargs["reply_markup"]
+    assert any(button.callback_data == f"catpref:set:{product.category_id}"
+               for row in markup.inline_keyboard for button in row)
+
+    query.data = f"catpref:set:{product.category_id}"
+    asyncio.run(bot.on_callback(SimpleNamespace(callback_query=query), SimpleNamespace()))
+    assert db.get_category_pref(chat_id, code) == {"id": product.category_id, "breadcrumb": "Shoes"}
+    markup = query.edit_message_text.call_args.kwargs["reply_markup"]
+    assert any(button.callback_data == f"catpref:clear:{product.category_id}"
+               for row in markup.inline_keyboard for button in row)
+
+
+def test_category_preferences_persist_and_scope_user_results(monkeypatch):
+    chat_id, user_id, other_user_id = -123, 123, 456
+    store, other_store = "amazon_ae", "amazon_sa"
+    shoes = seed_deal(store)
+    other_shoes = seed_deal(other_store)
+    sneakers_id = db.upsert_category(store, "Sneakers", "sneakers", "Shoes > Sneakers", 1, shoes.category_id)
+    bags_id = db.upsert_category(store, "Bags", "bags", "Bags", 0, None)
+    sneakers = replace(shoes, product_id="sneakers", name="Sale sneakers", category_id=sneakers_id,
+                       is_outlet=True, url="https://example.com/sneakers")
+    bags = replace(shoes, product_id="bags", name="Sale bags", category_id=bags_id,
+                   is_outlet=True, url="https://example.com/bags")
+    db.upsert_products([sneakers, bags])
+    db.set_language_pref(chat_id, "en")
+    db.set_storefront_pref(chat_id, store)
+    db.set_language_pref(user_id, "en")
+    db.set_storefront_pref(user_id, store)
+    db.add_subscriber(user_id)
+    query = SimpleNamespace(message=SimpleNamespace(chat_id=chat_id), answer=AsyncMock(),
+                            edit_message_text=AsyncMock())
+    update = SimpleNamespace(callback_query=query, effective_user=SimpleNamespace(id=user_id))
+
+    def select(data):
+        query.data = data
+        asyncio.run(bot.on_callback(update, SimpleNamespace()))
+
+    select(f"catpref:set:{other_shoes.category_id}")
+    assert db.get_category_pref(user_id, store) is None
+    select(f"catpref:set:{shoes.category_id}")
+    assert db.set_category_pref(user_id, other_store, other_shoes.category_id)
+    assert db.set_category_pref(other_user_id, store, bags_id)
+    db.init_db()
+
+    assert db.get_category_pref(user_id, store)["id"] == shoes.category_id
+    assert db.get_category_pref(user_id, other_store)["id"] == other_shoes.category_id
+    assert db.get_category_pref(other_user_id, store)["id"] == bags_id
+    top, _, _ = bot._build_top(chat_id, user_id=user_id)
+    outlet, _, _ = bot._build_top(chat_id, outlet_only=True, user_id=user_id)
+    assert shoes.url in top and sneakers.url in top and bags.url not in top
+    assert sneakers.url in outlet and bags.url not in outlet and shoes.url not in outlet
+
+    message = SimpleNamespace(reply_text=AsyncMock())
+    asyncio.run(bot._send_search_results(message, chat_id, "sale", user_id=user_id))
+    search = message.reply_text.call_args.args[0]
+    assert sneakers.url in search and bags.url not in search
+
+    monkeypatch.setattr(bot, "_last_scrape_at", {store: bot.time.time()})
+    asyncio.run(bot._execute_discounts(None, chat_id, query, user_id=user_id))
+    refresh = query.edit_message_text.call_args.args[0]
+    assert sneakers.url in refresh and bags.url not in refresh
+
+    monkeypatch.setattr(bot, "_scrape_all", AsyncMock(return_value=([], [])))
+    client = telegram_client()
+    asyncio.run(bot.daily_digest_job(SimpleNamespace(bot=client)))
+    digest = client.send_message.call_args.kwargs["text"]
+    assert sneakers.url in digest and bags.url not in digest
+
+    select(f"catpref:clear:{shoes.category_id}")
+    assert db.get_category_pref(user_id, store) is None
+    assert db.get_category_pref(user_id, other_store)["id"] == other_shoes.category_id
+    assert db.get_category_pref(other_user_id, store)["id"] == bags_id
+    top, _, _ = bot._build_top(chat_id, user_id=user_id)
+    assert bags.url in top and sneakers.url in top
+
 
 def test_channel_keeps_same_product_ids_separate_and_reposts_only_better_deals():
     products = [seed_deal(code) for code in STOREFRONT_CODES]
@@ -181,6 +259,17 @@ def test_manual_publish_mode_does_not_scrape_or_post(monkeypatch):
     asyncio.run(bot.auto_publish_job(SimpleNamespace(bot=telegram_client())))
 
     scrape.assert_not_awaited()
+    publish.assert_not_awaited()
+
+
+def test_periodic_catalog_refresh_does_not_depend_on_channel(monkeypatch):
+    scrape = AsyncMock(return_value=(len(STOREFRONT_CODES), []))
+    publish = AsyncMock()
+    monkeypatch.setattr(bot, "_scrape_all", scrape)
+    monkeypatch.setattr(channel, "post_qualifying_deals", publish)
+    db.set_setting("publish_mode", "manual")
+    asyncio.run(bot.scheduled_catalog_job(SimpleNamespace(bot=telegram_client())))
+    scrape.assert_awaited_once()
     publish.assert_not_awaited()
 
 
