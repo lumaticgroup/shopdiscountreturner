@@ -97,6 +97,7 @@ You can add custom stores without writing new Python code:
 
 | Store | Codes / currencies | Scrape source |
 |---|---|---|
+| Gap | `gap_uae` AED | Official UAE sale page, with prices and stock checked by colour |
 | Farfetch | `farfetch_uae` AED | Selected UAE offers published by DealOasis |
 | LightInTheBox | `lightinthebox_global` USD | Official listings, up to six price and stock checks per department per refresh |
 | ACE | `ace_uae` AED | Official sale collections with product-page price and stock checks |
