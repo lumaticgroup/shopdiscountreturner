@@ -51,6 +51,11 @@ def test_detail_confirms_same_offer_and_publication_date(monkeypatch):
     now = datetime(2026, 12, 13, 12, tzinfo=dealoasis.UAE)
     expiry = datetime(2026, 12, 15, tzinfo=dealoasis.UAE)
     assert dealoasis._confirmed(detail(now), PATH, product, now) == int(expiry.timestamp())
+    short_offer = detail(now, priceValidUntil="2026-12-13")
+    midnight = expiry - timedelta(days=1)
+    assert dealoasis._confirmed(short_offer, PATH, product, now) == int(midnight.timestamp())
+    assert not dealoasis._confirmed(short_offer, PATH, product, midnight)
+    assert dealoasis._confirmed(detail(now, priceValidUntil="2026-12-16"), PATH, product, now) == int(expiry.timestamp())
     assert not dealoasis._confirmed(detail(now), PATH, product, expiry)
     assert not dealoasis._confirmed(detail(now + timedelta(days=1)), PATH, product, now)
     for change in [dict(url=URL+"x"), dict(priceCurrency="TRY"), dict(lowPrice="200"),

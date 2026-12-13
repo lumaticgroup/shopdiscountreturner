@@ -55,6 +55,9 @@ def _confirmed(html, path, product, now):
     # Only a calendar date is public. Never extend the offer by fetching it again.
     published = datetime.strptime(str(clock.next_sibling).strip(), "%d %B %Y").replace(tzinfo=UAE)
     deadline = published + timedelta(days=2)
+    if offer.get("priceValidUntil"):
+        last_day = datetime.strptime(offer["priceValidUntil"], "%Y-%m-%d").replace(tzinfo=UAE)
+        deadline = min(deadline, last_day + timedelta(days=1))
     if published <= now < deadline:
         product.image_url = record.get("image")
         return int(deadline.timestamp())

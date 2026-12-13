@@ -97,6 +97,7 @@ You can add custom stores without writing new Python code:
 
 | Store | Codes / currencies | Scrape source |
 |---|---|---|
+| Carrefour | `carrefour_uae` AED | Selected UAE offers published by DealOasis |
 | Sharaf DG | `sharafdg_uae` AED | Selected UAE offers published by DealOasis |
 | Sun & Sand Sports | `sssports_uae` AED | Selected UAE offers published by DealOasis |
 | Brands For Less | `brandsforless_uae` AED | Selected UAE offers published by DealOasis |
@@ -166,9 +167,9 @@ It checks both prices on the same variant and follows each department's next
 page. Full-price items keep the catalogue readable but produce no deal.
 Basket promotions do not count towards the configured minimum discount.
 
-Sharaf DG, Sun & Sand Sports, Brands For Less, Centrepoint, Namshi and Noon in the UAE cross-check listing and detail prices on DealOasis.
+Carrefour, Sharaf DG, Sun & Sand Sports, Brands For Less, Centrepoint, Namshi and Noon in the UAE cross-check listing and detail prices on DealOasis.
 Namshi preserves the variant link and Noon preserves the specific seller offer. Stock and prices come from this publisher. Offers
-expire at the start of the second day after publication in UAE local time.
+expire at the start of the second day after publication in UAE local time or sooner if the published price expires earlier.
 
 Hepsiburada Turkey and N11 Turkey use the public İndirim Uzmanı editor catalogue.
 This source covers selected offers and preserves the exact product and seller in the
