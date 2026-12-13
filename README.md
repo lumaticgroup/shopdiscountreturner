@@ -97,6 +97,7 @@ You can add custom stores without writing new Python code:
 
 | Store | Codes / currencies | Scrape source |
 |---|---|---|
+| Brands For Less | `brandsforless_uae` AED | Selected UAE offers published by DealOasis |
 | Centrepoint | `centrepoint_uae` AED | Selected offers published by DealOasis, linked to the UAE product SKU |
 | Noon | `noon_uae` AED | Selected UAE offers published by DealOasis, with seller-specific links |
 | Namshi | `namshi_uae` AED | Selected UAE offers published by DealOasis |
@@ -163,7 +164,7 @@ It checks both prices on the same variant and follows each department's next
 page. Full-price items keep the catalogue readable but produce no deal.
 Basket promotions do not count towards the configured minimum discount.
 
-Centrepoint UAE, Namshi UAE and Noon UAE cross-check listing and detail prices on DealOasis.
+Brands For Less, Centrepoint, Namshi and Noon in the UAE cross-check listing and detail prices on DealOasis.
 Namshi preserves the variant link and Noon preserves the specific seller offer. Stock and prices come from this publisher. Offers
 expire at the start of the second day after publication in UAE local time.
 
@@ -177,7 +178,7 @@ read can produce zero qualifying deals.
 Other requested stores were investigated on 2026-10-25 but are **not enabled**:
 
 - Sivvi, Temu, DHgate, Boyner, 6thStreet,
-  Max Fashion, Brands For Less and Styli: HTTP/browser probes
+  Max Fashion and Styli: HTTP/browser probes
   encountered access-denied pages, protocol errors, DNS failures or empty
   client shells from this environment. These results do not imply permanent
   unavailability from every deployment region.
