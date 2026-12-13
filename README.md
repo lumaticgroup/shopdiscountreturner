@@ -97,6 +97,7 @@ You can add custom stores without writing new Python code:
 
 | Store | Codes / currencies | Scrape source |
 |---|---|---|
+| Namshi | `namshi_uae` AED | Selected UAE offers published by DealOasis |
 | N11 | `n11_tr` TRY | Selected offers rechecked by İndirim Uzmanı |
 | Hepsiburada | `hepsiburada_tr` TRY | Selected offers rechecked by İndirim Uzmanı |
 | Trendyol | `trendyol_tr` TL; `trendyol_uae` AED | Browser-backed internal search API |
@@ -160,6 +161,10 @@ It checks both prices on the same variant and follows each department's next
 page. Full-price items keep the catalogue readable but produce no deal.
 Basket promotions do not count towards the configured minimum discount.
 
+Namshi UAE cross-checks the listing and detail prices on DealOasis and keeps the
+original Namshi variant link. Stock and prices come from this publisher. Offers
+expire at the start of the second day after publication in UAE local time.
+
 Hepsiburada Turkey and N11 Turkey use the public İndirim Uzmanı editor catalogue.
 This source covers selected offers and preserves the exact product and seller in the
 purchase link. Prices must have been checked within 24 hours. Ended,
@@ -169,7 +174,7 @@ read can produce zero qualifying deals.
 
 Other requested stores were investigated on 2026-10-25 but are **not enabled**:
 
-- Namshi, Noon, Sivvi, Temu, DHgate, Boyner, 6thStreet,
+- Noon, Sivvi, Temu, DHgate, Boyner, 6thStreet,
   Centrepoint, Max Fashion, Brands For Less and Styli: HTTP/browser probes
   encountered access-denied pages, protocol errors, DNS failures or empty
   client shells from this environment. These results do not imply permanent
