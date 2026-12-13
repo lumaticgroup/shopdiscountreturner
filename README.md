@@ -97,6 +97,7 @@ You can add custom stores without writing new Python code:
 
 | Store | Codes / currencies | Scrape source |
 |---|---|---|
+| LightInTheBox | `lightinthebox_global` USD | Official listings, up to six price and stock checks per department per refresh |
 | ACE | `ace_uae` AED | Official sale collections with product-page price and stock checks |
 | Carrefour | `carrefour_uae` AED | Selected UAE offers published by DealOasis |
 | Sharaf DG | `sharafdg_uae` AED | Selected UAE offers published by DealOasis |
@@ -191,7 +192,7 @@ Other requested stores were investigated on 2026-10-25 but are **not enabled**:
   prices did not provide a trustworthy original product price. No discounts are
   inferred from tracking URLs or coupon offers.
 - Pinduoduo, JD.com and Taobao did not expose a stable public discounted-product
-  listing contract in this environment. LightInTheBox returned access denied.
+  listing contract in this environment.
 
 ## Tests
 

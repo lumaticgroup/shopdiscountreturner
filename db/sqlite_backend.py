@@ -180,7 +180,7 @@ def get_category(category_id: int) -> Optional[dict]:
 # ---------- Products ----------
 
 def upsert_products(products: list, *, snapshot_store: Optional[str] = None,
-                    expirations: Optional[dict] = None) -> None:
+                    expirations: Optional[dict] = None, preserve_ids: tuple = ()) -> None:
     """Upsert products; append to price_history only when price/discount changed."""
     if snapshot_store is not None and (
         expirations is None or any(p.storefront != snapshot_store or p.product_id not in expirations for p in products)
@@ -192,7 +192,12 @@ def upsert_products(products: list, *, snapshot_store: Optional[str] = None,
     today = now[:10]
     with _conn() as c:
         if snapshot_store is not None:
-            c.execute("UPDATE offer_expirations SET expires_at = 0 WHERE storefront = ?", (snapshot_store,))
+            # A failed detail fetch must never renew a previous offer's deadline.
+            sql = "UPDATE offer_expirations SET expires_at = 0 WHERE storefront = ?"
+            if preserve_ids:
+                placeholders = ",".join("?" for _ in preserve_ids)
+                sql += f" AND product_id NOT IN ({placeholders})"
+            c.execute(sql, (snapshot_store, *preserve_ids))
         for p in products:
             prev = c.execute(
                 "SELECT price, discount_pct FROM products WHERE storefront = ? AND product_id = ?",
