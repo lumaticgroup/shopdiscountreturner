@@ -97,6 +97,7 @@ You can add custom stores without writing new Python code:
 
 | Store | Codes / currencies | Scrape source |
 |---|---|---|
+| ACE | `ace_uae` AED | Official sale collections with product-page price and stock checks |
 | Carrefour | `carrefour_uae` AED | Selected UAE offers published by DealOasis |
 | Sharaf DG | `sharafdg_uae` AED | Selected UAE offers published by DealOasis |
 | Sun & Sand Sports | `sssports_uae` AED | Selected UAE offers published by DealOasis |
