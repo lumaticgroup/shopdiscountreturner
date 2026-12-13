@@ -97,6 +97,7 @@ You can add custom stores without writing new Python code:
 
 | Store | Codes / currencies | Scrape source |
 |---|---|---|
+| Farfetch | `farfetch_uae` AED | Selected UAE offers published by DealOasis |
 | LightInTheBox | `lightinthebox_global` USD | Official listings, up to six price and stock checks per department per refresh |
 | ACE | `ace_uae` AED | Official sale collections with product-page price and stock checks |
 | Carrefour | `carrefour_uae` AED | Selected UAE offers published by DealOasis |
@@ -169,7 +170,7 @@ It checks both prices on the same variant and follows each department's next
 page. Full-price items keep the catalogue readable but produce no deal.
 Basket promotions do not count towards the configured minimum discount.
 
-Carrefour, Sharaf DG, Sun & Sand Sports, Brands For Less, Centrepoint, Namshi and Noon in the UAE cross-check listing and detail prices on DealOasis.
+Farfetch, Carrefour, Sharaf DG, Sun & Sand Sports, Brands For Less, Centrepoint, Namshi and Noon in the UAE cross-check listing and detail prices on DealOasis.
 Namshi preserves the variant link and Noon preserves the specific seller offer. Stock and prices come from this publisher. Offers
 expire at the start of the second day after publication in UAE local time or sooner if the published price expires earlier.
 
