@@ -8,6 +8,7 @@ import pytest
 import config
 import db
 from scraper.stores import namshi
+from scraper.stores._http import dealoasis
 
 ID = "88b44a9c-ba21-45c3-8aca-941e70a42c1c"
 PATH = "/deal/" + ID
@@ -24,7 +25,7 @@ def detail(published, **changes):
     offer = dict(priceCurrency="AED", availability="https://schema.org/InStock",
                  url=URL, offerCount=1, lowPrice="211", highPrice="211")
     offer.update(changes)
-    data = dict(name="Crossbody camera bag", offers=offer, url=namshi.SOURCE + PATH)
+    data = dict(name="Crossbody camera bag", offers=offer, url=dealoasis.SOURCE + PATH)
     data["@type"] = "Product"
     return (f'<script type="application/ld+json">{json.dumps(data)}</script>'
             '<span style="text-decoration:line-through">AED 627</span>'
@@ -33,29 +34,29 @@ def detail(published, **changes):
 
 def test_market_threshold_and_unconditional_prices(monkeypatch):
     monkeypatch.setattr(config, "MIN_DISCOUNT_PCT", 66)
-    items, categories, candidates = namshi._listing(CARD)
+    items, categories, candidates = namshi.store.parse_listing(CARD)
     assert items == 1 and categories == {"Bags & Accessories"}
     product, _ = candidates[PATH]
     assert product.product_id == "V123ABC" and product.discount_pct == 66
     for old, new in [("/uae-en/", "/saudi-en/"), ("www.namshi.com", "example.com"),
                      ("AED 211", "SAR 211"), ("Crossbody camera bag", "Use code SAVE")]:
-        assert not namshi._listing(CARD.replace(old, new))[2]
+        assert not namshi.store.parse_listing(CARD.replace(old, new))[2]
     monkeypatch.setattr(config, "MIN_DISCOUNT_PCT", 67)
-    assert namshi._listing(CARD) == (1, categories, {})
+    assert namshi.store.parse_listing(CARD) == (1, categories, {})
 
 
 def test_detail_confirms_same_offer_and_publication_date(monkeypatch):
     monkeypatch.setattr(config, "MIN_DISCOUNT_PCT", 35)
-    product, _ = namshi._listing(CARD)[2][PATH]
-    now = datetime(2026, 12, 13, 12, tzinfo=namshi.UAE)
-    expiry = datetime(2026, 12, 15, tzinfo=namshi.UAE)
-    assert namshi._confirmed(detail(now), PATH, product, now) == int(expiry.timestamp())
-    assert not namshi._confirmed(detail(now), PATH, product, expiry)
-    assert not namshi._confirmed(detail(now + timedelta(days=1)), PATH, product, now)
+    product, _ = namshi.store.parse_listing(CARD)[2][PATH]
+    now = datetime(2026, 12, 13, 12, tzinfo=dealoasis.UAE)
+    expiry = datetime(2026, 12, 15, tzinfo=dealoasis.UAE)
+    assert dealoasis._confirmed(detail(now), PATH, product, now) == int(expiry.timestamp())
+    assert not dealoasis._confirmed(detail(now), PATH, product, expiry)
+    assert not dealoasis._confirmed(detail(now + timedelta(days=1)), PATH, product, now)
     for change in [dict(url=URL+"x"), dict(priceCurrency="TRY"), dict(lowPrice="200"),
                    dict(availability="https://schema.org/OutOfStock")]:
-        assert not namshi._confirmed(detail(now, **change), PATH, product, now)
-    assert not namshi._confirmed(detail(now).replace("AED 627", "AED 999"), PATH, product, now)
+        assert not dealoasis._confirmed(detail(now, **change), PATH, product, now)
+    assert not dealoasis._confirmed(detail(now).replace("AED 627", "AED 999"), PATH, product, now)
 
 
 def test_partial_refresh_keeps_previous_snapshot(tmp_path, monkeypatch):
@@ -66,12 +67,12 @@ def test_partial_refresh_keeps_previous_snapshot(tmp_path, monkeypatch):
     status = 200
 
     def response(request):
-        if str(request.url) == namshi.LISTING:
+        if str(request.url) == dealoasis.SOURCE + namshi.store.listing_path:
             return httpx.Response(200, text=CARD)
-        assert str(request.url) == namshi.SOURCE + PATH
-        return httpx.Response(status, text=detail(datetime.now(namshi.UAE)))
+        assert str(request.url) == dealoasis.SOURCE + PATH
+        return httpx.Response(status, text=detail(datetime.now(dealoasis.UAE)))
 
-    monkeypatch.setattr(namshi.httpx, "AsyncClient", lambda **kw: real_client(
+    monkeypatch.setattr(dealoasis.httpx, "AsyncClient", lambda **kw: real_client(
         transport=httpx.MockTransport(response), **kw))
 
     def refresh():
