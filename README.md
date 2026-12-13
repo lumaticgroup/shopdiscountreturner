@@ -97,6 +97,7 @@ You can add custom stores without writing new Python code:
 
 | Store | Codes / currencies | Scrape source |
 |---|---|---|
+| Sun & Sand Sports | `sssports_uae` AED | Selected UAE offers published by DealOasis |
 | Brands For Less | `brandsforless_uae` AED | Selected UAE offers published by DealOasis |
 | Centrepoint | `centrepoint_uae` AED | Selected offers published by DealOasis, linked to the UAE product SKU |
 | Noon | `noon_uae` AED | Selected UAE offers published by DealOasis, with seller-specific links |
@@ -164,7 +165,7 @@ It checks both prices on the same variant and follows each department's next
 page. Full-price items keep the catalogue readable but produce no deal.
 Basket promotions do not count towards the configured minimum discount.
 
-Brands For Less, Centrepoint, Namshi and Noon in the UAE cross-check listing and detail prices on DealOasis.
+Sun & Sand Sports, Brands For Less, Centrepoint, Namshi and Noon in the UAE cross-check listing and detail prices on DealOasis.
 Namshi preserves the variant link and Noon preserves the specific seller offer. Stock and prices come from this publisher. Offers
 expire at the start of the second day after publication in UAE local time.
 
