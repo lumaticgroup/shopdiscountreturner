@@ -12,7 +12,7 @@ import db
 from scraper.base import StoreScraper
 from scraper.categories import slugify
 from scraper.models import ScrapedProduct
-from .._http import HTTPStorefront, discount_prices
+from .._http import HTTPStorefront, _get_listing, discount_prices
 from .._http.jsonld import structured_objects
 
 BASE = "https://www.lightinthebox.com"
@@ -102,8 +102,7 @@ class LightInTheBoxStore(StoreScraper):
         limit = asyncio.Semaphore(max(1, min(concurrency, 3)))
         async with httpx.AsyncClient(timeout=20) as client:
             for category, path in sf.listings:
-                response = await client.get(BASE + path)
-                response.raise_for_status()
+                response = await _get_listing(client, BASE + path)
                 items = listing(response.text)
                 seen.update(items)
                 ranked = sorted((p for p in items.values() if p), key=lambda p: -p.discount_pct)

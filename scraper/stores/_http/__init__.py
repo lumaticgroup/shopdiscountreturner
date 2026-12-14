@@ -68,25 +68,37 @@ def discount_prices(price, original_price) -> Optional[tuple[float, float, int]]
     return price, original_price, pct
 
 
-async def _get_listing(client: httpx.AsyncClient, url: str) -> httpx.Response:
-    response = await client.get(url)
-    if response.status_code in (429, 503):
-        retry_after = response.headers.get("Retry-After", "60")
+def retry_delay(value: Optional[str]) -> Optional[float]:
+    if not value:
+        return None
+    try:
+        delay = float(value)
+    except ValueError:
         try:
-            delay = float(retry_after)
-        except ValueError:
-            try:
-                deadline = parsedate_to_datetime(retry_after)
-                delay = (deadline - datetime.now(timezone.utc)).total_seconds()
-            except (TypeError, ValueError, OverflowError):
-                delay = 60
-        # One bounded retry, never earlier than the server's requested time.
-        # Longer rate limits stop this run and leave earlier pages intact.
-        if math.isfinite(delay) and delay <= 60:
-            logger.warning("Listing temporarily unavailable (%d); retrying in %.0fs",
-                           response.status_code, max(0, delay))
-            await asyncio.sleep(max(0, delay))
-            response = await client.get(url)
+            deadline = parsedate_to_datetime(value)
+            delay = (deadline - datetime.now(timezone.utc)).total_seconds()
+        except (TypeError, ValueError, OverflowError):
+            return None
+    return max(0, delay) if math.isfinite(delay) else None
+
+
+async def _get_listing(client: httpx.AsyncClient, url: str) -> httpx.Response:
+    # Only repeat an idempotent GET, never a challenge or a whole catalogue.
+    try:
+        response = await client.get(url)
+    except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError):
+        await asyncio.sleep(2)
+        response = await client.get(url)
+    else:
+        if response.status_code in (429, 502, 503, 504):
+            delay = retry_delay(response.headers.get("Retry-After"))
+            if delay is None:
+                delay = 60 if response.status_code in (429, 503) else 2
+            if delay <= 60:
+                logger.warning("Listing temporarily unavailable (%d); retrying in %.0fs",
+                               response.status_code, delay)
+                await asyncio.sleep(delay)
+                response = await client.get(url)
     response.raise_for_status()
     return response
 

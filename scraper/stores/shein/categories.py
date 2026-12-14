@@ -1,22 +1,4 @@
-"""
-Shein listing entry points, two tiers:
-
-1. Pinned listings — `/flash-sale.html`, `/daily-new.html`. Exist on every
-   regional host and, empirically, almost never trip risk control. These
-   are the guaranteed baseline and are always scraped first.
-2. Discovered categories — the homepage (which also doesn't challenge)
-   renders a category strip of `/<Name>-c-<id>.html` links covering the
-   full department tree (Women/Men/Kids/Shoes/Electronics/…). We harvest
-   those per run instead of hardcoding IDs, because Shein's category IDs
-   differ per regional host and shift with merchandising campaigns.
-
-Category PAGES are gated harder than pinned listings — one challenge burns
-the browser context for the rest of the run, so the store scrapes tier 1
-before attempting tier 2 and keeps whatever it gathered.
-
-Discount filtering happens in `api._to_product` (items below
-MIN_DISCOUNT_PCT are dropped).
-"""
+"""SHEIN home page categories and featured prices, read in a single navigation."""
 
 import logging
 
@@ -52,7 +34,23 @@ DISCOVER_JS = """
     const name = m[1].replace(/,/g, '').replace(/-+/g, ' ').trim();
     out.push({ name, path });
   }
-  return out;
+  const featured = [];
+  function collect(node, depth) {
+    if (!node || typeof node !== 'object' || depth > 12) return;
+    for (const [key, value] of Object.entries(node)) {
+      if ((key === 'productsV2' || key === 'flashProductsV2') && Array.isArray(value)) {
+        for (const item of value) {
+          if (!item || !item.goods_id) continue;
+          const {goods_id, goods_name, goods_img, cat_id, retailPrice, salePrice, isSoldOut, stock} = item;
+          featured.push({goods_id, goods_name, goods_img, cat_id, retailPrice, salePrice, isSoldOut, stock});
+        }
+      } else {
+        collect(value, depth + 1);
+      }
+    }
+  }
+  collect(window.gbRawData?.content, 0);
+  return {links: out, featured};
 }
 """
 
@@ -65,9 +63,9 @@ def top_level_categories(sf: SheinStorefront) -> list[models.ScrapedCategory]:
     ]
 
 
-async def discover_categories(
+async def discover_home(
     session: BrowserSession, sf: SheinStorefront,
-) -> list[models.ScrapedCategory]:
+) -> tuple[list[models.ScrapedCategory], list[dict]]:
     """
     Pinned listings + every category link the homepage renders. Best-effort:
     on any discovery failure we fall back to the pinned listings alone.
@@ -76,20 +74,20 @@ async def discover_categories(
     known_paths = {c.listing_path for c in cats}
 
     try:
-        final_url, links = await session.goto_and_extract(
+        final_url, payload = await session.goto_and_extract(
             sf.code, sf.base_url + "/", DISCOVER_JS, settle_ms=6000,
         )
     except Exception:
         logger.exception("%s: category discovery crashed — pinned only", sf.code)
-        return cats
-    if not links or "/risk/" in final_url:
+        return cats, []
+    if not isinstance(payload, dict) or not final_url.startswith(sf.base_url + "/") or "/risk/" in final_url:
         logger.warning(
             "%s: no category links discovered (landed %s) — pinned only",
             sf.code, final_url,
         )
-        return cats
+        return cats, []
 
-    for link in links:
+    for link in payload["links"]:
         name, path = link.get("name"), link.get("path")
         if not name or not path or path in known_paths:
             continue
@@ -100,7 +98,7 @@ async def discover_categories(
         "%s: %d listings (%d pinned + %d discovered categories)",
         sf.code, len(cats), len(LISTINGS), len(cats) - len(LISTINGS),
     )
-    return cats
+    return cats, payload["featured"]
 
 
 def _category(

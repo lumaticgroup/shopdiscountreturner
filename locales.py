@@ -568,6 +568,14 @@ STRINGS: dict[str, dict[str, str]] = {
         "fa": "به‌روزرسانی {store_name} پایان یافت.",
         "en": "Refresh finished for {store_name}.",
     },
+    "archived_price": {
+        "fa": "قیمت قدیمی · ثبت در {date}",
+        "en": "Older price · recorded on {date}",
+    },
+    "last_product_seen": {
+        "fa": "تازه‌ترین زمان ثبت بین این کالاها · {date} UTC",
+        "en": "Newest record shown · {date} UTC",
+    },
     "refresh_saved": {
         "fa": "به‌روزرسانی {store_name} انجام نشد. تخفیف‌های ذخیره‌شده را می‌بینید.",
         "en": "Couldn’t refresh {store_name}. Showing saved deals.",

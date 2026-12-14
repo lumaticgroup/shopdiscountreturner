@@ -26,6 +26,10 @@ DAILY_DIGEST_MINUTE = int(os.environ.get("DAILY_DIGEST_MINUTE", "0"))
 MAX_PAGES_PER_CATEGORY = int(os.environ.get("MAX_PAGES_PER_CATEGORY", "5"))
 SCRAPER_CONCURRENCY = int(os.environ.get("SCRAPER_CONCURRENCY", "3"))
 
+# Whole-store deadlines, including pagination and detail checks.
+HTTP_REFRESH_TIMEOUT = max(1, int(os.environ.get("HTTP_REFRESH_TIMEOUT", "300")))
+BROWSER_REFRESH_TIMEOUT = max(1, int(os.environ.get("BROWSER_REFRESH_TIMEOUT", "600")))
+
 # Scrape-level discount floor: products below this % never enter the DB,
 # for every store (static and dynamic). This is what makes the bot a
 # "deals" bot rather than a catalog mirror. CHANNEL_MIN_DISCOUNT_PCT

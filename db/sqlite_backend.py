@@ -227,7 +227,7 @@ def upsert_products(products: list, *, snapshot_store: Optional[str] = None,
                     p.category_id, 1 if p.is_outlet else 0, now, now,
                 ),
             )
-            if snapshot_store is not None:
+            if expirations is not None and p.product_id in expirations:
                 c.execute("INSERT OR REPLACE INTO offer_expirations VALUES (?, ?, ?)",
                           (p.storefront, p.product_id, expirations[p.product_id]))
             else:
@@ -271,7 +271,13 @@ def top_discounts(
     if category_id is not None:
         q += f" AND p.category_id IN ({_CATEGORY_TREE})"
         params.append(category_id)
-    q += " ORDER BY p.discount_pct DESC, p.last_seen DESC LIMIT ?"
+    # Legacy SHEIN rows predate expiry tracking. Keep them browsable, but
+    # never let an old high percentage bury today's verified prices.
+    if storefront in ("shein_tr", "shein_uae"):
+        q += " ORDER BY (julianday(p.last_seen) >= julianday('now','-1 day')) DESC,"
+    else:
+        q += " ORDER BY"
+    q += " p.discount_pct DESC, p.last_seen DESC LIMIT ?"
     params.append(limit)
     with _conn() as c:
         return _rows_to_products(c.execute(q, params).fetchall())
@@ -441,6 +447,8 @@ def list_channel_candidates(min_discount_pct: int) -> list[dict]:
                         ON cp.storefront = p.storefront
                        AND cp.product_id = p.product_id
                 WHERE p.discount_pct >= ?
+                  AND (p.storefront NOT IN ('shein_tr','shein_uae')
+                       OR julianday(p.last_seen) >= julianday('now','-1 day'))
                   AND (cp.product_id IS NULL OR p.discount_pct > cp.discount_pct)
                 ORDER BY p.discount_pct DESC""",
             (min_discount_pct,),

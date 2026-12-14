@@ -9,7 +9,7 @@ See api.py, categories.py.
 import asyncio
 import logging
 import random
-from typing import Optional
+import time
 
 import db
 from scraper.base import Storefront, StoreScraper
@@ -53,7 +53,9 @@ class SheinStore(StoreScraper):
 
         from .._browser import BrowserSession, EdgeBlocked
 
-        all_products: dict[tuple[str, str], object] = {}
+        if max_pages_per_category < 1:
+            return {"categories": 0, "products": 0, "dry_run": dry_run}
+        all_products = {}
         challenged = False
         listings: list = []
         async with BrowserSession(concurrency=concurrency) as session:
@@ -72,7 +74,19 @@ class SheinStore(StoreScraper):
             # discover_categories keeps pinned entries first, which matters:
             # category pages are gated harder, and one risk challenge burns
             # the context — the guaranteed listings must already be done.
-            listings = await cat_mod.discover_categories(session, sf)
+            listings, featured = await cat_mod.discover_home(session, sf)
+            # Home tiles can still carry a real price pair when department pages
+            # are unavailable. Never let this subset replace a full catalogue.
+            for item in featured:
+                if not str(item.get("goods_id", "")).isdecimal():
+                    continue
+                product = api._to_product(item, sf)
+                if product:
+                    all_products[(sf.code, product.product_id)] = product
+            if all_products and not dry_run:
+                featured_id = db.upsert_category(sf.code, "Featured", "featured", "Featured", 0, None)
+                for product in all_products.values():
+                    product.category_id = featured_id
 
             cat_id_map: dict[str, Optional[int]] = {}
             if not dry_run:
@@ -144,10 +158,12 @@ class SheinStore(StoreScraper):
         logger.info("Scrape done: %d unique discounted products", len(products_list))
 
         if not dry_run and products_list:
-            db.upsert_products(products_list)
+            expiry = int(time.time()) + 86400
+            db.upsert_products(products_list, expirations={p.product_id: expiry for p in products_list})
 
         summary = {
             "categories": len(listings),
+            "featured_items": len(featured),
             "products": len(products_list),
             "dry_run": dry_run,
         }

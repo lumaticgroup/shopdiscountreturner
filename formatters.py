@@ -8,6 +8,7 @@ Telegram's MarkdownV2 requires escaping these chars in general text:
 Inside `[link text](url)`, the URL must escape `)` and `\\`.
 """
 
+from datetime import datetime, timezone
 from typing import Iterable
 
 from locales import t
@@ -57,6 +58,13 @@ def format_product(product: dict, lang: str = "fa", *, show_category: bool = Tru
 
     header = f"*{escape_md_v2(name)}* · *\\-{discount}%*"
     details = [_price_line(product, lang)]
+    if product.get("storefront") in ("shein_tr", "shein_uae") and product.get("last_seen"):
+        try:
+            seen = datetime.fromisoformat(product["last_seen"]).astimezone(timezone.utc)
+        except ValueError:
+            seen = None
+        if seen and (datetime.now(timezone.utc) - seen).total_seconds() >= 86400:
+            details.append(escape_md_v2(t("archived_price", lang, date=seen.date().isoformat())))
     footer = []
     if breadcrumb and show_category:
         footer.append(escape_md_v2(breadcrumb))

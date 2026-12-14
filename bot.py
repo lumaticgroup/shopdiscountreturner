@@ -10,8 +10,7 @@ Telegram bot. Owns:
   - auto-publish job: every AUTO_PUBLISH_INTERVAL_MINUTES it refreshes
     every storefront and drains the channel queue, but only when the admin
     has set publish_mode='auto'
-  - a single scrape lock + short cache so concurrent /discounts calls don't
-    stampede a fresh refresh
+  - bounded HTTP workers and a separate browser queue for catalogue refreshes
 """
 
 from __future__ import annotations
@@ -24,7 +23,7 @@ import logging
 import re
 import secrets
 import time
-from datetime import time as dt_time, timezone
+from datetime import datetime, time as dt_time, timezone
 from typing import Iterable
 from urllib.parse import urlsplit
 
@@ -57,6 +56,7 @@ from formatters import (
 import locales
 from locales import t, DEFAULT_LANGUAGE
 from scraper import scrape_storefront
+from scraper.stores._http import retry_delay
 from scraper.stores._browser import EdgeBlocked
 from scraper.stores._generic.api import GenericAPIStore
 from scraper.stores._generic.header import GenericHeaderStore
@@ -76,10 +76,15 @@ logging.basicConfig(
 logging.getLogger("httpx").setLevel(logging.WARNING)
 logger = logging.getLogger("bot")
 
-# Serializes scrape requests per process.
-_scrape_lock = asyncio.Lock()
+# Only one Chromium session at a time. HTTP stores do not queue behind it.
+_refresh_loop = None
+_scrape_lock = None
+_http_slots = None
+_source_locks: dict[str, asyncio.Lock] = {}
+_browser_stores = {"banggood", "shein", "trendyol"}
+_deal_oasis = {"brandsforless", "carrefour", "centrepoint", "farfetch", "namshi", "noon", "sharafdg", "sssports"}
 _last_scrape_at: dict[str, float] = {}
-_last_blocked_at: dict[str, float] = {}
+
 _scrape_all_running = False
 _SEARCH_TIMEOUT = 300
 _DELETE_TIMEOUT = 300
@@ -384,7 +389,7 @@ def _build_top(chat_id: int, outlet_only: bool = False, *, user_id: int | None =
     title = t(heading, lang, storefront=_storefront_display(sf, lang))
     empty = f"*{escape_md_v2(title)}*\n\n{t('no_deals_found', lang)}"
     markup = _deal_markup(lang, alternatives=outlet_only)
-    body = format_product_list(products, title, empty, lang)
+    body = _with_saved_notice(sf, lang, products, format_product_list(products, title, empty, lang))
     return "\n\n".join(filter(None, (_category_scope(category, lang), body))), markup, ParseMode.MARKDOWN_V2
 
 
@@ -517,6 +522,7 @@ async def _send_search_results(message, chat_id: int, term: str, *, user_id: int
             lang=lang,
             group_by_category=True,
         )
+        body = _with_saved_notice(sf, lang, products, body)
     markup = InlineKeyboardMarkup([
         [_button("btn_search_again", "menu:search", lang), _button("btn_storefront", "menu:storefront", lang)],
         [_button("btn_categories", "menu:categories", lang)],
@@ -591,27 +597,25 @@ async def _execute_discounts(bot, chat_id: int, query=None, *, user_id: int | No
                 disable_web_page_preview=True,
             )
 
-    def cached():
-        last = _last_scrape_at.get(sf)
-        return last is not None and time.time() - last < config.SCRAPE_CACHE_SECONDS
-
-    # Only queue if this storefront actually needs refreshing.
-    if not cached() and not _source_blocked(sf) and _scrape_lock.locked():
-        await show(_text("refresh_queued", lang, store_name=store_name))
     failed = False
-    if _source_blocked(sf):
+    if _cooling_down(sf):
         failed = True
-    elif cached():
+    elif _cached(sf):
         result_key = "refresh_cached"
     else:
-        async with _scrape_lock:
-            if _source_blocked(sf):
+        source, slots = _refresh_limits(sf)
+        queued = source.locked() or slots.locked()
+        await show(_text("refresh_queued" if queued else "refresh_active", lang, store_name=store_name))
+        async with source:
+            if _cooling_down(sf):
                 failed = True
-            elif cached():
+            elif _cached(sf):
                 result_key = "refresh_cached"
             else:
-                await show(_text("refresh_active", lang, store_name=store_name))
-                failed = not await _scrape_with_status(sf)
+                async with slots:
+                    if queued:
+                        await show(_text("refresh_active", lang, store_name=store_name))
+                    failed = not await _scrape_with_status(sf)
                 if not failed:
                     _spawn_channel_firehose(bot)
                 result_key = "refresh_fresh"
@@ -624,6 +628,8 @@ async def _execute_discounts(bot, chat_id: int, query=None, *, user_id: int | No
     seconds = max(0, int(time.time() - _last_scrape_at.get(sf, time.time())))
     status = _text(result_key, lang, store_name=store_name, seconds=seconds)
     if products:
+        if failed:
+            status = _saved_status(sf, lang, products)
         body = format_product_list(products, lang=lang)
     elif not failed:
         body = _text("refresh_no_deals", lang)
@@ -1218,50 +1224,140 @@ async def _handle_publish_action(context, query, chat_id: int, action: str) -> N
         await _edit(query, *_publishing_menu_text_and_markup(lang))
 
 
-def _source_blocked(code: str) -> bool:
-    blocked = _last_blocked_at.get(code)
-    return blocked is not None and time.time() - blocked < config.SCRAPE_CACHE_SECONDS
+def _refresh_limits(code):
+    global _refresh_loop, _scrape_lock, _http_slots
+    loop = asyncio.get_running_loop()
+    if loop is not _refresh_loop:
+        _refresh_loop = loop
+        _scrape_lock = asyncio.Lock()
+        _http_slots = asyncio.Semaphore(2)
+        _source_locks.clear()
+    store = STOREFRONTS[code].store_code
+    source = "dealoasis" if store in _deal_oasis else store
+    if store in {"n11", "hepsiburada"}:
+        source = "indirim"
+    return _source_locks.setdefault(source, asyncio.Lock()), (
+        _scrape_lock if store in _browser_stores else _http_slots
+    )
+
+
+def _cached(code):
+    last = _last_scrape_at.get(code)
+    return last is not None and 0 <= time.time() - last < config.SCRAPE_CACHE_SECONDS
+
+
+def _failure(code):
+    # Persist backoff across restarts without storing response bodies or URLs.
+    return json.loads(db.get_setting("refresh_failure:" + code) or "{}")
+
+
+def _cooling_down(code):
+    return time.time() < _failure(code).get("until", 0)
+
+
+def _source_blocked(code):
+    state = _failure(code)
+    return state.get("blocked", False) and time.time() < state["until"]
+
+
+def _with_saved_notice(code, lang, products, body):
+    if products and _failure(code):
+        return _saved_status(code, lang, products) + "\n\n" + body
+    return body
+
+
+def _saved_status(code, lang, products):
+    label = _text("refresh_saved", lang, store_name=_storefront_display(code, lang))
+    if _source_blocked(code):
+        label = _text("refresh_source_blocked", lang, store_name=_storefront_display(code, lang)) + "\n" + label
+    newest = max((p.get("last_seen") or "" for p in products), default="")
+    if newest:
+        try:
+            checked = datetime.fromisoformat(newest).astimezone(timezone.utc)
+        except ValueError:
+            return label
+        label += "\n" + _text("last_product_seen", lang, date=checked.strftime("%Y-%m-%d %H:%M"))
+    return label
 
 
 async def _scrape_with_status(code: str, *, max_pages: int | None = None) -> bool:
+    if code not in STOREFRONTS or _cooling_down(code):
+        return False
+    blocked = False
+    retry_after = 0
     try:
-        result = await scrape_storefront(
+        timeout = (config.BROWSER_REFRESH_TIMEOUT if STOREFRONTS[code].store_code in _browser_stores
+                   else config.HTTP_REFRESH_TIMEOUT)
+        result = await asyncio.wait_for(scrape_storefront(
             code, max_pages_per_category=config.MAX_PAGES_PER_CATEGORY if max_pages is None else max_pages,
             concurrency=config.SCRAPER_CONCURRENCY,
-        )
-        if isinstance(result, dict) and result.get("error"):
-            if result["error"] == "risk_challenge":
-                _last_blocked_at[code] = time.time()
-            logger.warning("Scrape reported %s for %s", result["error"], code)
-            return False
-    except EdgeBlocked as error:
-        _last_blocked_at[code] = time.time()
-        logger.warning("Storefront access blocked for %s: %s", code, error)
-        return False
+        ), timeout=timeout)
+        reason = result.get("error")
+        if not reason:
+            if _failure(code):
+                db.set_setting("refresh_failure:" + code, "")
+            _last_scrape_at[code] = time.time()
+            return True
+        blocked = reason in {"risk_challenge", "edge_blocked"}
+    except EdgeBlocked:
+        blocked, reason = True, "edge_blocked"
     except HTTPStatusError as error:
-        if error.response.status_code in (403, 429):
-            _last_blocked_at[code] = time.time()
-        logger.warning("Storefront request failed for %s: HTTP %d", code, error.response.status_code)
-        return False
-    except Exception:
+        status = error.response.status_code
+        blocked, reason = status in (403, 429), f"http_{status}"
+        retry_after = retry_delay(error.response.headers.get("Retry-After")) or 0
+    except asyncio.TimeoutError:
+        reason = "timeout"
+    except Exception as error:
+        reason = type(error).__name__
         logger.exception("Scrape failed for %s", code)
+
+    _last_scrape_at.pop(code, None)
+    failures = min(8, _failure(code).get("failures", 0) + 1)
+    base = max(60, config.SCRAPE_CACHE_SECONDS) if blocked else 60
+    delay = max(retry_after, min(3600, base * 2 ** (failures - 1)))
+    db.set_setting("refresh_failure:" + code, json.dumps({
+        "reason": reason, "failures": failures, "blocked": blocked, "until": time.time() + delay,
+    }))
+    logger.warning("%s refresh failed (%s), next attempt in %.0fs", code, reason, delay)
+    return False
+
+
+async def _refresh_one(code, started, *, startup=False):
+    if code not in STOREFRONTS:
         return False
-    _last_blocked_at.pop(code, None)
-    _last_scrape_at[code] = time.time()
-    return True
+    source, slots = _refresh_limits(code)
+    async with source, slots:
+        if code not in STOREFRONTS:
+            return False
+        if _last_scrape_at.get(code, 0) >= started:
+            return True
+        if startup:
+            if db.top_discounts(code, limit=1):
+                return True
+            return await _scrape_with_status(code, max_pages=min(config.MAX_PAGES_PER_CATEGORY, 1))
+        return await _scrape_with_status(code)
 
 
 async def _scrape_all() -> tuple[int, list[str]]:
-    succeeded, failed = 0, []
-    for code in tuple(STOREFRONTS):
-        async with _scrape_lock:
-            if code not in STOREFRONTS:
-                continue
-            if await _scrape_with_status(code):
-                succeeded += 1
-            else:
-                failed.append(code)
-    return succeeded, failed
+    # Workers take one store at a time so an interactive request never queues
+    # behind the entire catalogue. Browser and HTTP workloads progress separately.
+    started = time.time()
+    codes = tuple(STOREFRONTS)
+    browser = [c for c in codes if STOREFRONTS[c].store_code in _browser_stores]
+    http = iter(c for c in codes if c not in browser)
+    failed = set()
+
+    async def worker(queue):
+        for code in queue:
+            try:
+                if not await _refresh_one(code, started):
+                    failed.add(code)
+            except Exception:
+                logger.exception("Catalogue worker failed for %s", code)
+                failed.add(code)
+
+    await asyncio.gather(worker(browser), worker(http), worker(http))
+    return len(codes) - len(failed), [c for c in codes if c in failed]
 
 
 async def _handle_admin_action(context, update, chat_id: int, action: str) -> None:
@@ -1362,6 +1458,7 @@ async def _render_category(query, cat_id: int, page: int, *, user_id: int):
         heading += " · " + t("category_position", lang, page=page + 1, total=total_pages)
     empty = t("category_no_products", lang, title=escape_md_v2(title))
     body = format_product_list(products, title=heading, empty_msg=empty, lang=lang)
+    body = _with_saved_notice(sf, lang, products, body)
     nav = []
     if page > 0:
         nav.append(_button("btn_prev", f"cat:{cat_id}:{page - 1}", lang))
@@ -1391,10 +1488,10 @@ async def _render_category(query, cat_id: int, page: int, *, user_id: int):
 
 async def initial_catalog_refresh_job(context: ContextTypes.DEFAULT_TYPE):
     """Give storefronts their first deals shortly after the bot starts."""
+    started = time.time()
     for code in tuple(STOREFRONTS):
-        async with _scrape_lock:
-            if code in STOREFRONTS and not db.top_discounts(code, limit=1):
-                await _scrape_with_status(code, max_pages=min(config.MAX_PAGES_PER_CATEGORY, 1))
+        if not db.top_discounts(code, limit=1):
+            await _refresh_one(code, started, startup=True)
 
 
 async def auto_publish_job(context: ContextTypes.DEFAULT_TYPE):
@@ -1448,8 +1545,9 @@ async def daily_digest_job(context: ContextTypes.DEFAULT_TYPE):
         if category:
             text = f"{_category_scope(category, lang)}\n\n{text}"
         if sf in failed:
-            key = "refresh_saved" if products else "refresh_failed_empty"
-            text = f"{_text(key, lang, store_name=_storefront_display(sf, lang))}\n\n{text}"
+            warning = (_saved_status(sf, lang, products) if products else
+                       _text("refresh_failed_empty", lang, store_name=_storefront_display(sf, lang)))
+            text = f"{warning}\n\n{text}"
         try:
             await context.bot.send_message(
                 chat_id=chat_id,

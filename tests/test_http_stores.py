@@ -466,3 +466,30 @@ def test_beauty_departments_use_one_feed_and_survive_low_discounts(monkeypatch, 
         "Hair Care": 1, "Body": 0, "Other": 0,
     }
     assert db.top_discounts(code)[0]["category_breadcrumb"] == "Hair Care"
+
+
+@pytest.mark.parametrize("first, calls", [(502, 2), (504, 2), (403, 1), ("timeout", 2)])
+def test_transient_listing_failures_have_one_retry(monkeypatch, first, calls):
+    responses = []
+
+    def handle(request):
+        responses.append(request)
+        if len(responses) == 1:
+            if first == "timeout":
+                raise httpx.ReadTimeout("slow", request=request)
+            return httpx.Response(first)
+        return httpx.Response(200)
+
+    delays = mock_client(monkeypatch, handle)
+
+    async def exercise():
+        async with httpx.AsyncClient() as client:
+            return await _http._get_listing(client, "https://example.org/")
+
+    if first == 403:
+        with pytest.raises(httpx.HTTPStatusError):
+            asyncio.run(exercise())
+    else:
+        assert asyncio.run(exercise()).status_code == 200
+    assert len(responses) == calls
+    assert delays == ([2] if calls == 2 else [])

@@ -34,7 +34,7 @@ def isolated_runtime(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "MIN_DISCOUNT_PCT", 35)
     monkeypatch.setattr(config, "ADMIN_CHAT_IDS", set())
     monkeypatch.setattr(bot, "_last_scrape_at", {})
-    monkeypatch.setattr(bot, "_last_blocked_at", {})
+    monkeypatch.setattr(bot, "_source_locks", {})
     async def locks():
         return asyncio.Lock(), asyncio.Lock()
 
@@ -78,7 +78,7 @@ def test_categories_distinguish_blocked_sources_and_hide_empty_departments(monke
 
 
 def telegram_client():
-    message = SimpleNamespace(message_id=101)
+    message = SimpleNamespace(message_id=101, edit_text=AsyncMock())
     return SimpleNamespace(send_photo=AsyncMock(return_value=message),
                            send_message=AsyncMock(return_value=message))
 
@@ -241,7 +241,7 @@ def test_scheduled_jobs_include_all_stores_and_survive_one_store_failure(monkeyp
 
     asyncio.run(getattr(bot, job_name)(SimpleNamespace(bot=client)))
 
-    assert [call.args[0] for call in scrape_mock.await_args_list] == list(STOREFRONT_CODES)
+    assert sorted(call.args[0] for call in scrape_mock.await_args_list) == sorted(STOREFRONT_CODES)
     publish_mock.assert_awaited_once_with(client)
     if job_name == "daily_digest_job":
         client.send_message.assert_awaited_once()
@@ -398,3 +398,96 @@ def test_search_matches_turkish_names_brands_and_literal_characters():
     for term in ("50%a", "50__a", "50_a!!"):
         assert not db.search_products("derimod_tr", term)
     assert not db.search_products("kiabi_uae", "özel")
+
+
+def test_http_refresh_completes_while_browser_is_stalled(monkeypatch):
+    codes = ["shein_tr", "shein_uae", "amazon_ae", "kiabi_uae"]
+    monkeypatch.setattr(bot, "STOREFRONTS", {c: stores.STOREFRONTS[c] for c in codes})
+
+    async def exercise():
+        browser_started = asyncio.Event()
+        release = asyncio.Event()
+        http_finished = asyncio.Event()
+        calls = []
+
+        async def scrape(code, **kwargs):
+            calls.append(code)
+            if code == "shein_tr":
+                browser_started.set()
+                await release.wait()
+                return {"error": "risk_challenge"}
+            if code == "kiabi_uae":
+                http_finished.set()
+            return {"products": 0}
+
+        monkeypatch.setattr(bot, "scrape_storefront", scrape)
+        task = asyncio.create_task(bot._scrape_all())
+        await asyncio.wait_for(browser_started.wait(), timeout=1)
+        await asyncio.wait_for(http_finished.wait(), timeout=1)
+        assert "shein_uae" not in calls
+        release.set()
+        assert await task == (3, ["shein_tr"])
+        assert sorted(calls) == sorted(codes)
+
+    asyncio.run(exercise())
+
+
+def test_simultaneous_customers_share_one_refresh(monkeypatch):
+    code = "kiabi_uae"
+    for uid in (11, 12):
+        db.set_storefront_pref(uid, code)
+    db.set_setting("publish_mode", "manual")
+    scrape = AsyncMock(return_value={"products": 0})
+    monkeypatch.setattr(bot, "scrape_storefront", scrape)
+
+    async def exercise():
+        await asyncio.gather(*(bot._execute_discounts(telegram_client(), uid) for uid in (11, 12)))
+
+    asyncio.run(exercise())
+    scrape.assert_awaited_once()
+
+
+def test_block_survives_restart_and_recovery_clears_notice(monkeypatch):
+    code = "shein_tr"
+    seed_deal(code)
+    db.set_storefront_pref(123, code)
+    db.set_language_pref(123, "en")
+    scrape = AsyncMock(side_effect=[{"error": "edge_blocked"}, {"products": 0}])
+    monkeypatch.setattr(bot, "scrape_storefront", scrape)
+    assert not asyncio.run(bot._scrape_with_status(code))
+    db.init_db()
+    assert not asyncio.run(bot._scrape_with_status(code))
+    assert scrape.await_count == 1
+    text = bot._build_top(123)[0]
+    assert "Showing saved deals" in text and "UTC" in text and "limiting access" in text
+    until = bot._failure(code)["until"]
+    monkeypatch.setattr(bot, "time", SimpleNamespace(time=lambda: 1 + until))
+    assert asyncio.run(bot._scrape_with_status(code))
+    assert not bot._failure(code)
+    assert "Showing saved deals" not in bot._build_top(123)[0]
+
+
+def test_timeout_releases_capacity_and_does_not_mark_fresh(monkeypatch):
+    monkeypatch.setattr(config, "HTTP_REFRESH_TIMEOUT", 0.02)
+    code = "watsons_uae"
+
+    async def stalled(*args, **kwargs):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(bot, "scrape_storefront", stalled)
+    assert not asyncio.run(bot._refresh_one(code, 1))
+    assert bot._failure(code)["reason"] == "timeout"
+    assert not bot._cached(code)
+    assert not bot._http_slots.locked()
+
+
+def test_rate_limit_deadline_is_never_shortened(monkeypatch):
+    import httpx
+    code = "bodyshop_uae"
+    request = httpx.Request("GET", "https://example.org/")
+    response = httpx.Response(429, headers={"Retry-After": "7200"}, request=request)
+    error = httpx.HTTPStatusError("busy", request=request, response=response)
+    before = bot.time.time()
+    monkeypatch.setattr(bot, "scrape_storefront", AsyncMock(side_effect=error))
+    assert not asyncio.run(bot._scrape_with_status(code))
+    assert bot._failure(code)["until"] >= before + 7200

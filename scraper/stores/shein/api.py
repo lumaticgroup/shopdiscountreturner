@@ -12,11 +12,14 @@ pages into the same wall.
 """
 
 import logging
+import re
+from urllib.parse import urlsplit
 from typing import Any, Optional
 
 import config
 from scraper import models
 from .._browser import BrowserSession
+from .._http import discount_prices
 from .storefronts import SheinStorefront as Storefront
 
 logger = logging.getLogger("scraper.shein")
@@ -95,7 +98,9 @@ async def fetch_listing(
         # every further navigation this run gets the same wall — hammering
         # 20+ more categories into it only deepens the IP's risk score.
         if "/risk/" in final_url or "captcha" in final_url:
-            raise RiskChallenged(f"{sf.code}: challenged at {final_url}")
+            raise RiskChallenged(f"{sf.code}: challenge page")
+        if not final_url.startswith(sf.base_url + "/"):
+            raise ValueError("SHEIN redirected to a different market")
 
         if payload is None:
             logger.warning("%s p.%d: no gbRawData at %s", breadcrumb, page_idx, final_url)
@@ -149,36 +154,23 @@ def _to_product(item: dict, sf: Storefront) -> Optional[models.ScrapedProduct]:
     if not name:
         return None
 
-    # Flash-sale items carry a deeper `flashPrice` alongside the regular
-    # `salePrice` — the flash figures are what the customer pays.
-    sale = _amount(item.get("flashPrice")) \
-        or _amount(item.get("salePrice") or item.get("sale_price"))
-    was = _amount(item.get("retailPrice") or item.get("retail_price"))
-    discount = _int(item.get("flashUnitDiscount")) \
-        or _int(item.get("unit_discount") or item.get("unitDiscount"))
-
-    if discount is None and sale is not None and was and was > sale:
-        discount = round((was - sale) / was * 100)
-
-    # Filter: below the floor → not interesting for the deals channel.
-    if not discount or discount <= 0 or discount < config.MIN_DISCOUNT_PCT \
-            or sale is None:
-        # DEBUG: Log first filtered product to see what we're missing
-        if not hasattr(_to_product, "_logged_filtered"):
-            _to_product._logged_filtered = True
-            logger.info(
-                "Sample filtered product: discount=%s%%, sale=%s, was=%s, name=%s",
-                discount, sale, was, name[:50] if name else "N/A"
-            )
+    current = item.get("flashPrice") or item.get("salePrice") or item.get("sale_price")
+    original = item.get("retailPrice") or item.get("retail_price")
+    if not all(_market_price(v, sf) for v in (current, original)):
         return None
-    if was is None or was <= sale:
-        was = round(sale / (1 - discount / 100), 2) if discount < 100 else sale
+    prices = discount_prices(_amount(current), _amount(original))
+    if not prices or item.get("isSoldOut") in (True, "1", "true") or item.get("stock") in (0, "0"):
+        return None
+    sale, was, discount = prices
+    url = _product_url(item, str(pid), sf)
+    if not url.startswith(sf.base_url + "/") or not re.search(rf"-p-{re.escape(str(pid))}(?:-cat-\d+)?\.html$", urlsplit(url).path):
+        return None
 
     return models.ScrapedProduct(
         product_id=str(pid),
         storefront=sf.code,
         name=str(name)[:200],
-        url=_product_url(item, str(pid), sf),
+        url=url,
         brand=item.get("brand_name") or None,
         image_url=_extract_image_url(item),
         price=float(sale),
@@ -235,10 +227,12 @@ def _amount(v: Any) -> Optional[float]:
         return None
 
 
-def _int(v: Any) -> Optional[int]:
-    if v is None:
-        return None
-    try:
-        return int(float(v))
-    except (TypeError, ValueError):
-        return None
+def _market_price(value, sf):
+    if not isinstance(value, dict):
+        return False
+    code = value.get("currencyCode") or value.get("currency")
+    if code:
+        return code == sf.currency_cookie
+    label = str(value.get("amountWithSymbol") or "").upper()
+    symbols = ("AED", "د.إ") if sf.currency_cookie == "AED" else ("₺", "TRY", "TL")
+    return any(symbol in label for symbol in symbols)
