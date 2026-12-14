@@ -3,6 +3,7 @@ SQLite backend. Public functions match the facade in db/__init__.py so a
 swap to Turso (libsql) later is drop-in — only this file changes.
 """
 import sqlite3
+import unicodedata
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
@@ -299,21 +300,27 @@ def count_products_in_category(category_id: int) -> int:
         return r["n"]
 
 
+def _search_key(text: Optional[str]) -> str:
+    # SQLite's built-in LOWER only handles ASCII. Match dotted and dotless I
+    # even when the keyboard and the merchant use different Turkish casing.
+    return unicodedata.normalize("NFC", text or "").casefold().replace("i\u0307", "i").replace("ı", "i")
+
+
 def search_products(
     storefront: str, term: str, limit: int = 20, *, category_id: Optional[int] = None,
 ) -> list[dict]:
-    escaped = term.lower().replace("!", "!!").replace("%", "!%").replace("_", "!_")
-    like = f"%{escaped}%"
+    key = _search_key(term)
     q = """SELECT p.*, c.breadcrumb AS category_breadcrumb
              FROM active_products p
              LEFT JOIN categories c ON c.id = p.category_id
             WHERE p.storefront = ? AND p.discount_pct > 0
-              AND (LOWER(p.name) LIKE ? ESCAPE '!' OR LOWER(p.brand) LIKE ? ESCAPE '!')"""
-    params: list = [storefront, like, like]
+              AND (instr(search_key(p.name), ?) OR instr(search_key(p.brand), ?))"""
+    params: list = [storefront, key, key]
     if category_id is not None:
         q += f" AND p.category_id IN ({_CATEGORY_TREE})"
         params.append(category_id)
     with _conn() as c:
+        c.create_function("search_key", 1, _search_key, deterministic=True)
         rows = c.execute(q + " ORDER BY p.discount_pct DESC LIMIT ?", (*params, limit)).fetchall()
         return _rows_to_products(rows)
 

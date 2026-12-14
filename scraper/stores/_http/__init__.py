@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import math
+import time
 from abc import abstractmethod
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -97,6 +98,9 @@ class HTTPListingStore(StoreScraper):
     immediately, so a later network failure does not discard collected deals.
     """
 
+    # Opt in only for feeds whose complete bounded window replaces older deals.
+    snapshot = False
+
     async def prepare(self, client: httpx.AsyncClient, sf: HTTPStorefront) -> None:
         pass
 
@@ -117,6 +121,7 @@ class HTTPListingStore(StoreScraper):
             raise ValueError(f"{self.code}: unknown storefront {storefront_code!r}")
 
         kept_ids: set[str] = set()
+        pending: dict[str, ScrapedProduct] = {}
         raw_ids: set[str] = set()
         classified: dict[str, tuple[Optional[int], bool]] = {}
         category_count = 0
@@ -139,6 +144,8 @@ class HTTPListingStore(StoreScraper):
                 outlet = is_outlet_category(name, path)
                 for _ in range(max_pages_per_category):
                     if url in seen_urls:
+                        if self.snapshot:
+                            raise ValueError(f"{sf.code}: pagination loop")
                         break
                     seen_urls.add(url)
                     if urlsplit(url).netloc != urlsplit(sf.base_url).netloc:
@@ -152,6 +159,8 @@ class HTTPListingStore(StoreScraper):
                     fetched_pages += 1
                     new_ids = page.raw_ids - seen_ids
                     if not new_ids:
+                        if self.snapshot and (page.raw_ids or not seen_ids):
+                            raise ValueError(f"{sf.code}: empty or repeated listing {name}")
                         break
                     if not seen_ids:
                         category_count += 1
@@ -180,7 +189,10 @@ class HTTPListingStore(StoreScraper):
                         product.category_id = first_id
                         product.is_outlet |= first_outlet
                     if not dry_run:
-                        db.upsert_products(products)
+                        if self.snapshot:
+                            pending.update((p.product_id, p) for p in products)
+                        else:
+                            db.upsert_products(products)
                     seen_ids.update(page.raw_ids)
                     raw_ids.update(page.raw_ids)
                     kept_ids.update(p.product_id for p in products)
@@ -190,5 +202,9 @@ class HTTPListingStore(StoreScraper):
                         break
                     url = urljoin(str(response.url), page.next_url)
 
+        if self.snapshot and not dry_run and raw_ids:
+            expiry = int(time.time()) + 86400
+            db.upsert_products(list(pending.values()), snapshot_store=sf.code,
+                               expirations={pid: expiry for pid in pending})
         return {"categories": category_count, "products": len(kept_ids),
                 "items": len(raw_ids), "dry_run": dry_run}

@@ -22,11 +22,12 @@ class ShopifyCollectionStore(HTTPListingStore):
         return list(self._storefronts)
 
     async def prepare(self, client, sf):
-        collection = urlsplit(sf.listings[0][1]).path.removesuffix("/products.json")
-        response = await _get_listing(client, urljoin(sf.base_url, collection))
-        currency = _MARKET_CURRENCY.search(response.text)
-        if response.url.host != urlsplit(sf.base_url).hostname or not currency or currency[1] != sf.currency:
-            raise ValueError(f"{sf.code}: unexpected collection market")
+        for _, path in sf.listings:
+            collection = urlsplit(path).path.removesuffix("/products.json")
+            response = await _get_listing(client, urljoin(sf.base_url, collection))
+            currency = _MARKET_CURRENCY.search(response.text)
+            if response.url.host != urlsplit(sf.base_url).hostname or not currency or currency[1] != sf.currency:
+                raise ValueError(f"{sf.code}: unexpected collection market")
 
     def parse_page(self, html, sf, url):
         payload = json.loads(html)
@@ -50,6 +51,9 @@ class ShopifyCollectionStore(HTTPListingStore):
                 if not isinstance(variant, dict) or not isinstance(variant.get("id"), int):
                     continue
                 if self.preserve_variant_ids:
+                    if self.snapshot and (not isinstance(variant.get("available"), bool)
+                                          or "price" not in variant or "compare_at_price" not in variant):
+                        raise ValueError(f"{sf.code}: incomplete variant data")
                     raw_ids.add(str(variant["id"]))
                 if variant.get("available") is not True:
                     continue

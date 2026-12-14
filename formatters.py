@@ -38,6 +38,9 @@ def _price_line(product: dict, lang: str) -> str:
         return escape_md_v2(f"\u2066{text}\u2069" if lang == "fa" else text)
 
     current = f"*{amount(price)}*"
+    if product.get("storefront") == "pinduoduo_cn" and orig is not None:
+        return (f"{t('pair_purchase', lang)} {current} · {t('solo_purchase', lang)} {amount(orig)}"
+                f"\n{t('purchase_login', lang)}")
     return f"{current} · ~{amount(orig)}~" if orig is not None and orig > price else current
 
 

@@ -349,3 +349,76 @@ def test_store_picker_and_preferences_include_new_and_existing_stores():
         db.set_storefront_pref(123, code)
         assert db.get_storefront_pref(123) == code
         assert store_for_storefront(code).code == STOREFRONTS[code].store_code
+
+
+@pytest.mark.parametrize("code", ["kiabi_uae", "derimod_tr", "suncoast_uae", "littlemajlis_uae", "adventurehq_uae"])
+def test_snapshot_variants_require_their_own_stock_and_price(code, monkeypatch):
+    sf = STOREFRONTS[code]
+    store = store_for_storefront(code)
+    payload = {"products": [{
+        "id": 10, "title": "Shoe", "handle": "shoe", "product_type": "Shoes > Boots > Leather",
+        "variants": [
+            {"id": 11, "title": "S", "price": "1", "compare_at_price": "100", "available": False},
+            {"id": 12, "title": "M", "price": "65", "compare_at_price": "100", "available": True},
+            {"id": 13, "title": "L", "price": "30", "compare_at_price": None, "available": True},
+        ],
+    }]}
+    url = sf.base_url + sf.listings[0][1]
+    page = store.parse_page(json.dumps(payload), sf, url)
+    product, = page.products
+    assert product.product_id == "12" and product.url.endswith("?variant=12")
+    assert product.currency == sf.currency and product.discount_pct == 35
+    if code == "derimod_tr":
+        assert page.category_names["12"] == "Shoes / Boots"
+    monkeypatch.setattr(config, "MIN_DISCOUNT_PCT", 36)
+    assert not store.parse_page(json.dumps(payload), sf, url).products
+
+
+def test_azadea_size_and_price_belong_to_the_same_colour():
+    sf = STOREFRONTS["azadea_uae"]
+    store = store_for_storefront(sf.code)
+    url = sf.base_url + sf.listings[0][1]
+    card = """
+    <div class="product" data-pid="A_1">
+    <h2><a href="/en/buy-top/A_1.html">Top</a></h2>
+    <div class="sizes-tile"><a href="/en/buy-top/A_1.html?dwvar_A__1_size=3">
+    <span class="size-text">M</span></a></div>
+    <div class="price-default"><span class="sales"><span class="value" content="65">65 AED</span></span>
+    <del content="100">100 AED</del></div></div>"""
+    page = store.parse_page(card, sf, url)
+    assert page.products[0].url.endswith("_size=3") and page.products[0].discount_pct == 35
+    assert "start=12" in store.parse_page(card * 12, sf, url).next_url
+    for old, new in [("A_1.html?", "B.html?"), ("sizes-tile", "sizes-tile disabled"), ("100 AED", "100 SAR")]:
+        assert not store.parse_page(card.replace(old, new), sf, url).products
+    with pytest.raises(ValueError):
+        store.parse_page("<html>Denied</html>", sf, url)
+
+
+def test_snapshot_survives_failed_refresh_and_expires_ended_sale(monkeypatch):
+    store = store_for_storefront("kiabi_uae")
+    sf, = store.storefronts
+    client = httpx.AsyncClient
+    variant = {"id": 11, "price": "40", "compare_at_price": "100", "available": True}
+    item = {"id": 10, "title": "Dress", "handle": "dress", "variants": [variant]}
+
+    def refresh(fail=False, dry_run=False):
+        def handler(request):
+            if fail and "mens-sale" in request.url.path.split("/"):
+                return httpx.Response(403)
+            if request.url.path.endswith(".json"):
+                return httpx.Response(200, json={"products": [item]})
+            return httpx.Response(200, text='Shopify.currency = {"active":"AED"}')
+
+        monkeypatch.setattr(httpx, "AsyncClient", client)
+        mock_client(monkeypatch, handler)
+        return run_scrape(store, dry_run=dry_run)
+
+    assert refresh()["products"] == 1
+    variant["available"] = False
+    with pytest.raises(httpx.HTTPStatusError):
+        refresh(fail=True)
+    assert not refresh(dry_run=True)["products"]
+    assert db.top_discounts(sf.code)[0]["product_id"] == "11"
+    assert not refresh()["products"]
+    assert not db.top_discounts(sf.code)
+    assert db.list_top_categories(sf.code)

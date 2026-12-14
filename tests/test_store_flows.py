@@ -386,3 +386,15 @@ def test_category_can_be_saved_before_the_first_qualifying_deal():
     query.data = f"catpref:clear:{category_id}"
     asyncio.run(bot.on_callback(update, SimpleNamespace()))
     assert db.get_category_pref(chat_id, code) is None
+
+
+def test_search_matches_turkish_names_brands_and_literal_characters():
+    product = seed_deal("derimod_tr")
+    product.name = "Kadın İÇ GİYİM %50_A!"
+    product.brand = "ÖZEL"
+    db.upsert_products([product])
+    for term in ("Kadın İÇ", "kadın iç", "KADIN İÇ", "giyim", "özel", "%50_a!"):
+        assert db.search_products("derimod_tr", term, category_id=product.category_id)
+    for term in ("50%a", "50__a", "50_a!!"):
+        assert not db.search_products("derimod_tr", term)
+    assert not db.search_products("kiabi_uae", "özel")

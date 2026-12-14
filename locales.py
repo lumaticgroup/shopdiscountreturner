@@ -716,6 +716,18 @@ STRINGS: dict[str, dict[str, str]] = {
         "fa": "کالای بی‌نام",
         "en": "Unnamed product",
     },
+    "pair_purchase": {
+        "fa": "خرید دونفره",
+        "en": "Two-person group",
+    },
+    "solo_purchase": {
+        "fa": "خرید تکی",
+        "en": "Solo",
+    },
+    "purchase_login": {
+        "fa": "برای مشاهدهٔ جزئیات وارد حساب فروشگاه شوید",
+        "en": "Sign in at the store for details",
+    },
     "price_unavailable": {
         "fa": "قیمت در دسترس نیست",
         "en": "Price unavailable",
