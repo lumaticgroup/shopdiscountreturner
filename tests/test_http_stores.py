@@ -351,7 +351,10 @@ def test_store_picker_and_preferences_include_new_and_existing_stores():
         assert store_for_storefront(code).code == STOREFRONTS[code].store_code
 
 
-@pytest.mark.parametrize("code", ["kiabi_uae", "derimod_tr", "suncoast_uae", "littlemajlis_uae", "adventurehq_uae"])
+@pytest.mark.parametrize("code", [
+    "kiabi_uae", "derimod_tr", "suncoast_uae", "littlemajlis_uae", "adventurehq_uae",
+    "reebok_uae", "watsons_uae", "beautytribe_uae", "bodyshop_uae", "coutureclub_us",
+])
 def test_snapshot_variants_require_their_own_stock_and_price(code, monkeypatch):
     sf = STOREFRONTS[code]
     store = store_for_storefront(code)
@@ -422,3 +425,44 @@ def test_snapshot_survives_failed_refresh_and_expires_ended_sale(monkeypatch):
     assert not refresh()["products"]
     assert not db.top_discounts(sf.code)
     assert db.list_top_categories(sf.code)
+
+
+def test_incorrect_currency_in_second_collection_prevents_snapshot(monkeypatch):
+    store = store_for_storefront("reebok_uae")
+    sf, = store.storefronts
+
+    def handler(request):
+        assert not request.url.path.endswith(".json")
+        currency = "USD" if request.url.path == "/collections/sale" else "AED"
+        return httpx.Response(200, text='Shopify.currency = ' + json.dumps({"active": currency}))
+
+    mock_client(monkeypatch, handler)
+    with pytest.raises(ValueError, match="unexpected collection market"):
+        run_scrape(store)
+    assert not db.list_top_categories(sf.code)
+
+
+@pytest.mark.parametrize("code", ["watsons_uae", "bodyshop_uae", "beautytribe_uae"])
+def test_beauty_departments_use_one_feed_and_survive_low_discounts(monkeypatch, code):
+    store = store_for_storefront(code)
+    items = [
+        {"id": i, "title": label or "Gift", "handle": f"item-{i}", "product_type": label,
+         "variants": [{"id": i + 100, "price": price, "compare_at_price": "100", "available": True}]}
+        for i, (label, price) in enumerate([("Hair Care", "50"), ("Body", "99"), ("", "85")], 1)
+    ]
+    requests = []
+
+    def handler(request):
+        requests.append(request.url)
+        if request.url.path.endswith(".json"):
+            return httpx.Response(200, json={"products": items})
+        return httpx.Response(200, text='Shopify.currency = {"active":"AED"}')
+
+    mock_client(monkeypatch, handler)
+    result = run_scrape(store)
+    assert result["categories"] == 3 and result["products"] == 1
+    assert len(requests) == 2
+    assert {c["name"]: c["product_count"] for c in db.list_top_categories(code)} == {
+        "Hair Care": 1, "Body": 0, "Other": 0,
+    }
+    assert db.top_discounts(code)[0]["category_breadcrumb"] == "Hair Care"

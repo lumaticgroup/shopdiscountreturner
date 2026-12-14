@@ -34,6 +34,7 @@ class ListingPage:
     raw_ids: set[str]
     next_url: Optional[str] = None
     category_names: dict[str, str] = field(default_factory=dict)
+    departments: set[str] = field(default_factory=set)
 
 
 def absolute_url(value: Optional[str], base_url: str) -> Optional[str]:
@@ -125,6 +126,7 @@ class HTTPListingStore(StoreScraper):
         raw_ids: set[str] = set()
         classified: dict[str, tuple[Optional[int], bool]] = {}
         category_count = 0
+        departments: dict[str, Optional[int]] = {}
         fetched_pages = 0
         if max_pages_per_category < 1:
             return {"categories": 0, "products": 0, "items": 0, "dry_run": dry_run}
@@ -162,7 +164,12 @@ class HTTPListingStore(StoreScraper):
                         if self.snapshot and (page.raw_ids or not seen_ids):
                             raise ValueError(f"{sf.code}: empty or repeated listing {name}")
                         break
-                    if not seen_ids:
+                    if page.departments:
+                        for label in sorted(page.departments - departments.keys()):
+                            departments[label] = None if dry_run else db.upsert_category(
+                                sf.code, label, slugify(label), label, 0, None,
+                            )
+                    elif not seen_ids:
                         category_count += 1
                         if not dry_run:
                             category_id = db.upsert_category(
@@ -174,7 +181,9 @@ class HTTPListingStore(StoreScraper):
                         product.category_id = category_id
                         product.is_outlet |= outlet
                         label = " ".join(page.category_names.get(product.product_id, "").split())
-                        if not dry_run and category_id is not None and 0 < len(label) <= 80:
+                        if page.departments:
+                            product.category_id = departments[label]
+                        elif not dry_run and category_id is not None and 0 < len(label) <= 80:
                             if label not in subcategories:
                                 subcategories[label] = db.upsert_category(
                                     storefront=sf.code, name=label, slug=slugify(label),
@@ -206,5 +215,5 @@ class HTTPListingStore(StoreScraper):
             expiry = int(time.time()) + 86400
             db.upsert_products(list(pending.values()), snapshot_store=sf.code,
                                expirations={pid: expiry for pid in pending})
-        return {"categories": category_count, "products": len(kept_ids),
+        return {"categories": category_count + len(departments), "products": len(kept_ids),
                 "items": len(raw_ids), "dry_run": dry_run}

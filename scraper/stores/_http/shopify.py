@@ -16,6 +16,7 @@ _PAGE_SIZE = 50
 
 class ShopifyCollectionStore(HTTPListingStore):
     preserve_variant_ids = False
+    product_departments = False
 
     @property
     def storefronts(self):
@@ -37,6 +38,7 @@ class ShopifyCollectionStore(HTTPListingStore):
 
         products, raw_ids = [], set()
         category_names = {}
+        departments = set()
         for item in items:
             if not isinstance(item, dict) or not isinstance(item.get("id"), int):
                 continue
@@ -46,6 +48,13 @@ class ShopifyCollectionStore(HTTPListingStore):
             handle, name = item.get("handle"), item.get("title")
             if not isinstance(handle, str) or not _HANDLE.fullmatch(handle) or not name:
                 continue
+            product_type = item.get("product_type")
+            if self.product_departments:
+                # Keep filters available even when today's prices don't qualify.
+                product_type = " ".join(product_type.split()) if isinstance(product_type, str) else ""
+                if not 0 < len(product_type) <= 80:
+                    product_type = "Other"
+                departments.add(product_type)
             choices = []
             for variant in item.get("variants") or []:
                 if not isinstance(variant, dict) or not isinstance(variant.get("id"), int):
@@ -77,7 +86,6 @@ class ShopifyCollectionStore(HTTPListingStore):
                 image_url=absolute_url(image.get("src") if isinstance(image, dict) else None, sf.base_url),
                 currency=sf.currency,
             ))
-            product_type = item.get("product_type")
             if isinstance(product_type, str):
                 category_names[product_id] = product_type
 
@@ -87,4 +95,4 @@ class ShopifyCollectionStore(HTTPListingStore):
         if len(items) == _PAGE_SIZE:
             query = urlencode({"limit": _PAGE_SIZE, "page": page + 1})
             next_url = location._replace(query=query).geturl()
-        return ListingPage(products, raw_ids, next_url, category_names)
+        return ListingPage(products, raw_ids, next_url, category_names, departments)
