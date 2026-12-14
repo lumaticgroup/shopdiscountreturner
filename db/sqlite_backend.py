@@ -511,6 +511,12 @@ def set_scrape_cursor(storefront: str, next_breadcrumb: Optional[str]) -> None:
 # ---------- Settings (key/value) ----------
 
 
+def reserve_once(key: str) -> bool:
+    """Atomically reserve a job across workers sharing this database."""
+    with _conn() as c:
+        return c.execute("INSERT OR IGNORE INTO settings(key, value) VALUES (?, '1')", (key,)).rowcount == 1
+
+
 def get_setting(key: str, default: Optional[str] = None) -> Optional[str]:
     with _conn() as c:
         r = c.execute(

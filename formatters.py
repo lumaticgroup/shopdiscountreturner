@@ -39,6 +39,9 @@ def _price_line(product: dict, lang: str) -> str:
         return escape_md_v2(f"\u2066{text}\u2069" if lang == "fa" else text)
 
     current = f"*{amount(price)}*"
+    if product.get("storefront") == "notino_it" and orig is not None:
+        basis = "recommended_price" if str(product.get("product_id")).startswith("Recommended:") else "highest_price"
+        return f"{current} · {t(basis, lang)} {amount(orig)}"
     if product.get("storefront") == "lcwaikiki_tr" and str(product.get("product_id")).startswith("lcw-cart:"):
         current = t("cart_price", lang) + " " + current
     if product.get("storefront") == "pinduoduo_cn" and orig is not None:

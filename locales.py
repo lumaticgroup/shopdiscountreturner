@@ -820,6 +820,9 @@ STRINGS: dict[str, dict[str, str]] = {
         "fa": "بنگ‌گود جهانی (دلار USD)",
         "en": "Banggood Global (USD)",
     },
+    "sf_notino_it": {"fa": "نوتینو ایتالیا (یورو EUR)", "en": "Notino Italy (EUR)"},
+    "recommended_price": {"fa": "قیمت پیشنهادی", "en": "Recommended price"},
+    "highest_price": {"fa": "بالاترین قیمت ثبت‌شده", "en": "Historical high"},
     "sf_lcwaikiki_tr": {
         "fa": "ال‌سی وایکیکی ترکیه (لیر TRY)",
         "en": "LC Waikiki Turkey (TRY)",
