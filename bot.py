@@ -81,7 +81,7 @@ _refresh_loop = None
 _scrape_lock = None
 _http_slots = None
 _source_locks: dict[str, asyncio.Lock] = {}
-_browser_stores = {"banggood", "shein", "trendyol"}
+_browser_stores = {"banggood", "shein", "trendyol", "lcwaikiki"}
 _deal_oasis = {"brandsforless", "carrefour", "centrepoint", "farfetch", "namshi", "noon", "sharafdg", "sssports"}
 _last_scrape_at: dict[str, float] = {}
 

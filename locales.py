@@ -724,6 +724,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "fa": "کالای بی‌نام",
         "en": "Unnamed product",
     },
+    "cart_price": {
+        "fa": "قیمت در سبد خرید",
+        "en": "Price in cart",
+    },
     "pair_purchase": {
         "fa": "خرید دونفره",
         "en": "Two-person group",
