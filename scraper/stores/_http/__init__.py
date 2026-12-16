@@ -113,9 +113,14 @@ class HTTPListingStore(StoreScraper):
 
     # Opt in only for feeds whose complete bounded window replaces older deals.
     snapshot = False
+    request_delay = 1.5
+    request_headers = {"User-Agent": "Mozilla/5.0", "Accept-Language": "en-US,en;q=0.9"}
 
     async def prepare(self, client: httpx.AsyncClient, sf: HTTPStorefront) -> None:
         pass
+
+    async def fetch_listing(self, client, url):
+        return await _get_listing(client, url)
 
     @abstractmethod
     def parse_page(self, html: str, sf: HTTPStorefront, url: str) -> ListingPage:
@@ -137,7 +142,7 @@ class HTTPListingStore(StoreScraper):
         pending: dict[str, ScrapedProduct] = {}
         raw_ids: set[str] = set()
         classified: dict[str, tuple[Optional[int], bool]] = {}
-        category_count = 0
+        category_labels = set()
         departments: dict[str, Optional[int]] = {}
         fetched_pages = 0
         if max_pages_per_category < 1:
@@ -146,7 +151,7 @@ class HTTPListingStore(StoreScraper):
         async with httpx.AsyncClient(
             timeout=40.0,
             follow_redirects=True,
-            headers={"User-Agent": "Mozilla/5.0", "Accept-Language": "en-US,en;q=0.9"},
+            headers=self.request_headers,
         ) as client:
             await self.prepare(client, sf)
             for name, path in sf.listings:
@@ -165,8 +170,8 @@ class HTTPListingStore(StoreScraper):
                     if urlsplit(url).netloc != urlsplit(sf.base_url).netloc:
                         raise ValueError(f"{sf.code}: listing changed host")
                     if fetched_pages:
-                        await asyncio.sleep(1.5)
-                    response = await _get_listing(client, url)
+                        await asyncio.sleep(self.request_delay)
+                    response = await self.fetch_listing(client, url)
                     if response.url.host != urlsplit(sf.base_url).hostname:
                         raise ValueError(f"{sf.code}: unexpected storefront redirect")
                     page = self.parse_page(response.text, sf, str(response.url))
@@ -182,7 +187,7 @@ class HTTPListingStore(StoreScraper):
                                 sf.code, label, slugify(label), label, 0, None,
                             )
                     elif not seen_ids:
-                        category_count += 1
+                        category_labels.add(name)
                         if not dry_run:
                             category_id = db.upsert_category(
                                 storefront=sf.code, name=name, slug=slugify(name),
@@ -227,5 +232,5 @@ class HTTPListingStore(StoreScraper):
             expiry = int(time.time()) + 86400
             db.upsert_products(list(pending.values()), snapshot_store=sf.code,
                                expirations={pid: expiry for pid in pending})
-        return {"categories": category_count + len(departments), "products": len(kept_ids),
+        return {"categories": len(category_labels) + len(departments), "products": len(kept_ids),
                 "items": len(raw_ids), "dry_run": dry_run}

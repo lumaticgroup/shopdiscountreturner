@@ -81,7 +81,7 @@ _refresh_loop = None
 _scrape_lock = None
 _http_slots = None
 _source_locks: dict[str, asyncio.Lock] = {}
-_browser_stores = {"banggood", "shein", "trendyol", "lcwaikiki"}
+_browser_stores = {"banggood", "shein", "trendyol", "lcwaikiki", "hepsiburada", "n11"}
 _deal_oasis = {"brandsforless", "carrefour", "centrepoint", "farfetch", "namshi", "noon", "sharafdg", "sssports"}
 _last_scrape_at: dict[str, float] = {}
 
@@ -621,10 +621,17 @@ async def _execute_discounts(bot, chat_id: int, query=None, *, user_id: int | No
                 result_key = "refresh_fresh"
 
     products = db.top_discounts(sf, limit=config.DIGEST_TOP_N, category_id=category["id"] if category else None)
-    if failed and _source_blocked(sf):
+    if failed and _failure(sf).get("reason") == "sales_suspended":
+        result_key = "sales_suspended"
+    elif failed and _source_blocked(sf):
         result_key = "refresh_source_blocked"
     elif failed:
         result_key = "refresh_saved" if products else "refresh_failed_empty"
+    if not failed and sf in ("notino_it", "trendyol_uae", "banggood_global"):
+        today = datetime.now(timezone.utc).date().isoformat()
+        key = "notino:updated" if sf == "notino_it" else "daily:" + sf + ":updated"
+        if db.get_setting(key) == today:
+            result_key = "refresh_daily_sample"
     seconds = max(0, int(time.time() - _last_scrape_at.get(sf, time.time())))
     status = _text(result_key, lang, store_name=store_name, seconds=seconds)
     if products:
@@ -1315,6 +1322,8 @@ async def _scrape_with_status(code: str, *, max_pages: int | None = None) -> boo
     failures = min(8, _failure(code).get("failures", 0) + 1)
     base = max(60, config.SCRAPE_CACHE_SECONDS) if blocked else 60
     delay = max(retry_after, min(3600, base * 2 ** (failures - 1)))
+    if reason == "sales_suspended":
+        delay = 12 * 3600
     db.set_setting("refresh_failure:" + code, json.dumps({
         "reason": reason, "failures": failures, "blocked": blocked, "until": time.time() + delay,
     }))

@@ -46,6 +46,9 @@ class TrendyolStore(StoreScraper):
         try:
             return await self._scrape_direct(sf, max_pages_per_category, concurrency, dry_run)
         except EdgeBlocked:
+            from .._http.market_deals import collect, enabled
+            if sf.code == "trendyol_uae" and max_pages_per_category > 0 and enabled(sf.code):
+                return await collect(sf, dry_run=dry_run)
             if sf.code != "trendyol_tr" or max_pages_per_category < 1:
                 raise
             logger.info("Reading Turkish offers checked by İndirim Uzmanı")

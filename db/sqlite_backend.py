@@ -39,6 +39,13 @@ def init_db() -> None:
     _migrate_legacy_storefronts()
     _migrate_language_column()
     sync_storefronts()
+    # Time-bound legacy records before the first scheduled refresh.
+    with _conn() as c:
+        c.execute("""INSERT OR IGNORE INTO offer_expirations(storefront, product_id, expires_at)
+                     SELECT storefront, product_id, CAST(strftime('%s',last_seen) AS INTEGER) + 86400
+                     FROM products WHERE storefront IN
+                     ('banggood_global','shein_tr','shein_uae','modanisa_tr','modanisa_uae',
+                      'koton_tr','trendyol_uae')""")
 
 
 
@@ -227,7 +234,10 @@ def upsert_products(products: list, *, snapshot_store: Optional[str] = None,
                     p.category_id, 1 if p.is_outlet else 0, now, now,
                 ),
             )
-            if expirations is not None and p.product_id in expirations:
+            if expirations is None and p.storefront in ("koton_tr", "modanisa_tr", "modanisa_uae", "banggood_global", "trendyol_uae"):
+                c.execute("INSERT OR REPLACE INTO offer_expirations VALUES (?, ?, ?)",
+                          (p.storefront, p.product_id, int(datetime.now(timezone.utc).timestamp()) + 86400))
+            elif expirations is not None and p.product_id in expirations:
                 c.execute("INSERT OR REPLACE INTO offer_expirations VALUES (?, ?, ?)",
                           (p.storefront, p.product_id, expirations[p.product_id]))
             else:

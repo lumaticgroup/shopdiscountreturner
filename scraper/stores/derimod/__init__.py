@@ -9,12 +9,13 @@ class DerimodStore(ShopifyCollectionStore):
     display_name = "Derimod"
     preserve_variant_ids = True
     snapshot = True
+    batch_size = 250
     _storefronts = (HTTPStorefront(
         code="derimod_tr", display_name="Derimod Turkey", currency="TRY",
         store_code=code, base_url="https://derimod.com.tr",
         listings=(
-            ("Shoes, Bags & Accessories", "/collections/ayakkabi-ve-canta-cuzdan-kemer/products.json?limit=50"),
-            ("All", "/collections/all/products.json?limit=50"),
+            ("Shoes, Bags & Accessories", "/collections/ayakkabi-ve-canta-cuzdan-kemer/products.json?limit=250"),
+            ("All", "/collections/all/products.json?limit=250"),
         ),
     ),)
 

@@ -560,6 +560,10 @@ STRINGS: dict[str, dict[str, str]] = {
         "fa": "در حال به‌روزرسانی تخفیف‌های {store_name}…",
         "en": "Refreshing deals from {store_name}…",
     },
+    "refresh_daily_sample": {
+        "fa": "گزیدهٔ امروز {store_name} · روزی یک بار به‌روزرسانی می‌شود.",
+        "en": "Today's selection from {store_name} · updated once a day.",
+    },
     "refresh_cached": {
         "fa": "تخفیف‌های ذخیره‌شده برای {store_name} · به‌روزرسانی {seconds} ثانیه پیش",
         "en": "Saved deals for {store_name} · refreshed {seconds}s ago",
@@ -583,6 +587,10 @@ STRINGS: dict[str, dict[str, str]] = {
     "refresh_failed_empty": {
         "fa": "به‌روزرسانی {store_name} انجام نشد و تخفیف ذخیره‌شده‌ای در دسترس نیست.",
         "en": "Couldn’t refresh {store_name}, and there are no saved deals to show.",
+    },
+    "sales_suspended": {
+        "fa": "فروش شین در ترکیه موقتاً متوقف است. می‌توانید شین امارات را انتخاب کنید.",
+        "en": "SHEIN has temporarily suspended sales in Turkey. You can select SHEIN UAE.",
     },
     "refresh_source_blocked": {
         "fa": "سایت {store_name} فعلاً دسترسی بات به قیمت‌ها را محدود کرده است. می‌توانید یک فروشگاه دیگر انتخاب کنید.",

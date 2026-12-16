@@ -1,5 +1,6 @@
 """Import stocked variants from a public Shopify collection feed."""
 
+import asyncio
 import json
 import re
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
@@ -15,20 +16,43 @@ _PAGE_SIZE = 50
 
 
 class ShopifyCollectionStore(HTTPListingStore):
+    batch_size = _PAGE_SIZE
+    country = None
     preserve_variant_ids = False
     product_departments = False
+
+    @property
+    def request_delay(self):
+        return 4 if self.batch_size == 250 else super().request_delay
+
+    @property
+    def request_headers(self):
+        return {} if self.batch_size == 250 else super().request_headers
 
     @property
     def storefronts(self):
         return list(self._storefronts)
 
+    async def scrape(self, storefront_code, *, max_pages_per_category, concurrency, dry_run=False):
+        # Preserve the bounded catalogue window while reducing requests per collection.
+        pages = (max_pages_per_category * _PAGE_SIZE + self.batch_size - 1) // self.batch_size
+        return await super().scrape(storefront_code, max_pages_per_category=pages,
+                                    concurrency=concurrency, dry_run=dry_run)
+
     async def prepare(self, client, sf):
-        for _, path in sf.listings:
+        for i, (_, path) in enumerate(sf.listings):
+            if i and self.batch_size == 250:
+                await asyncio.sleep(self.request_delay)
             collection = urlsplit(path).path.removesuffix("/products.json")
+            if self.country:
+                collection += "?" + urlencode({"country": self.country})
             response = await _get_listing(client, urljoin(sf.base_url, collection))
             currency = _MARKET_CURRENCY.search(response.text)
             if response.url.host != urlsplit(sf.base_url).hostname or not currency or currency[1] != sf.currency:
                 raise ValueError(f"{sf.code}: unexpected collection market")
+
+        if self.batch_size == 250:
+            await asyncio.sleep(self.request_delay)
 
     def parse_page(self, html, sf, url):
         payload = json.loads(html)
@@ -92,7 +116,7 @@ class ShopifyCollectionStore(HTTPListingStore):
         location = urlsplit(url)
         page = int(parse_qs(location.query).get("page", ["1"])[0])
         next_url = None
-        if len(items) == _PAGE_SIZE:
-            query = urlencode({"limit": _PAGE_SIZE, "page": page + 1})
+        if len(items) == self.batch_size:
+            query = urlencode({**parse_qs(location.query), "limit": self.batch_size, "page": page + 1}, doseq=True)
             next_url = location._replace(query=query).geturl()
         return ListingPage(products, raw_ids, next_url, category_names, departments)

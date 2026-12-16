@@ -116,6 +116,7 @@ def test_featured_prices_survive_department_block_without_faking_success(tmp_pat
     monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "db"))
     monkeypatch.setattr(config, "MIN_DISCOUNT_PCT", 35)
     db.init_db()
+    monkeypatch.setattr("scraper.stores.shein.turkey_suspended", AsyncMock(return_value=False))
     session = AsyncMock()
     session.__aenter__.return_value = session
     session.goto_and_extract.return_value = (SF_TR.base_url + "/", {

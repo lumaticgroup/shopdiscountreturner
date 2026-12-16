@@ -9,14 +9,16 @@ class TheCoutureClubStore(ShopifyCollectionStore):
     display_name = "The Couture Club"
     preserve_variant_ids = True
     snapshot = True
+    batch_size = 250
+    country = "US"
     _storefronts = (HTTPStorefront(
         code="coutureclub_us", display_name="The Couture Club US", currency="USD",
         store_code=code, base_url="https://www.thecoutureclub.com",
         listings=(
-            ("Women", "/collections/sale-womens-view-all/products.json?limit=50"),
-            ("Men", "/collections/sale-mens-view-all/products.json?limit=50"),
-            ("Kids", "/collections/kidswear-sale/products.json?limit=50"),
-            ("Juniors", "/collections/juniors-sale/products.json?limit=50"),
+            ("Women", "/collections/sale-womens-view-all/products.json?limit=250&country=US"),
+            ("Men", "/collections/sale-mens-view-all/products.json?limit=250&country=US"),
+            ("Kids", "/collections/kidswear-sale/products.json?limit=250&country=US"),
+            ("Juniors", "/collections/juniors-sale/products.json?limit=250&country=US"),
         ),
     ),)
 

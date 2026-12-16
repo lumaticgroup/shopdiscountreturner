@@ -111,7 +111,7 @@ def parse_editor_offers(html, now, *, market="trendyol_tr"):
     return _parse_offers(_read_catalogue(html, now), now, market)
 
 
-async def scrape_editor_offers(sf, *, dry_run):
+async def _read_current():
     async with httpx.AsyncClient(timeout=20) as client:
         for attempt in range(2):
             response = await client.get(SOURCE)
@@ -125,7 +125,23 @@ async def scrape_editor_offers(sf, *, dry_run):
                     raise
                 logger.warning("Editor catalogue returned incomplete data. Retrying once.")
                 await asyncio.sleep(2)
+    return rows, now
+
+
+async def scrape_editor_offers(sf, *, dry_run):
+    try:
+        rows, now = await _read_current()
+    except (httpx.HTTPError, KeyError, ValueError):
+        if sf.code not in ("hepsiburada_tr", "n11_tr"):
+            raise
+        from ..lcwaikiki.combup import scrape
+        return await scrape(market=sf.code, dry_run=dry_run)
     offers = _parse_offers(rows, now, sf.code)
+    if not offers and sf.code in ("hepsiburada_tr", "n11_tr"):
+        from ..lcwaikiki.combup import scrape
+        result = await scrape(market=sf.code, dry_run=dry_run)
+        if result["products"]:
+            return result
     source = MARKETS[sf.code][0]
     items = [row for row in rows if isinstance(row, dict)
              and row.get("kaynak") == source and row.get("magazaKodu") == source]

@@ -1,4 +1,4 @@
-"""LC Waikiki Turkey offers cross-checked against Combup's public product pages."""
+"""Turkish offers cross-checked against Combup's public product pages."""
 
 import re
 from datetime import datetime, timedelta, timezone
@@ -13,7 +13,11 @@ from .._http import discount_prices
 from .._http.jsonld import structured_objects
 
 BASE = "https://combup.com"
-LISTING = "/indirim-gercek-mi/lcwaikiki"
+MARKETS = {
+    "lcwaikiki_tr": ("LC Waikiki", r"https://www\.lcw\.com/[a-z0-9-]+-o-(\d+)"),
+    "hepsiburada_tr": ("Hepsiburada", r"https://www\.hepsiburada\.com/[a-z0-9-]+-p-([A-Z0-9]+)"),
+    "n11_tr": ("n11", r"https://www\.n11\.com/urun/[a-z0-9-]+-(\d+)\?magaza=[a-zA-Z0-9_-]+"),
+}
 TR = timezone(timedelta(hours=3))
 
 
@@ -33,7 +37,7 @@ def _prices(node):
                            _amount(_text(node, ".prices s.old")))
 
 
-def listing(html, now):
+def listing(html, now, market="lcwaikiki_tr"):
     soup = BeautifulSoup(html, "lxml")
     match = re.search(r"son güncelleme (bugün|dün) (\d{2}):(\d{2})", soup.get_text(" ", strip=True))
     if not match:
@@ -49,17 +53,17 @@ def listing(html, now):
     for card in soup.select("a.ind-deal-link[data-id][href]"):
         pid = card["data-id"]
         if (not pid.isdecimal() or card["href"] != "/indirim-gercek-mi/u/" + pid
-                or _text(card, ".ind-deal-store") != "LC Waikiki"):
+                or _text(card, ".ind-deal-store") != MARKETS[market][0]):
             continue
         name = _text(card, ".ind-deal-name")
         if name and _amount(_text(card, ".prices .price")):
             cards[pid] = name, _prices(card), _text(card, ".promo")
     if not cards:
-        raise ValueError("No LC Waikiki product cards")
+        raise ValueError("No matching Combup product cards")
     return cards, int(expiry.timestamp())
 
 
-def history(html, pid, card):
+def history(html, pid, card, market="lcwaikiki_tr"):
     soup = BeautifulSoup(html, "lxml")
     name, prices, promo = card
     if (not prices or promo not in ("", "sepette") or _prices(soup) != prices
@@ -67,14 +71,14 @@ def history(html, pid, card):
         return None
     paths = {a["href"] for a in soup.select('a[href^="/urun/"]')
              if re.fullmatch(r"/urun/" + pid + r"-[a-z0-9-]+", a["href"])}
-    links = {a["href"] for a in soup.select('a[href^="https://www.lcw.com/"]')
-             if re.fullmatch(r"https://www\.lcw\.com/[a-z0-9-]+-o-\d+", a["href"])}
+    links = {a["href"] for a in soup.select("a[href]")
+             if re.fullmatch(MARKETS[market][1], a["href"])}
     if len(paths) == len(links) == 1:
         return paths.pop(), links.pop()
     return None
 
 
-def detail(html, card, path, url):
+def detail(html, card, path, url, market="lcwaikiki_tr"):
     soup = BeautifulSoup(html, "lxml")
     name, prices, promo = card
     obj = next(structured_objects(soup, "Product"), {})
@@ -84,7 +88,7 @@ def detail(html, card, path, url):
             or obj.get("name") != name or offer.get("url") != url
             or offer.get("priceCurrency") != "TRY" or offer.get("price") != prices[0]
             or offer.get("availability") != "https://schema.org/InStock"
-            or (offer.get("seller") or {}).get("name") != "LC Waikiki"
+            or (offer.get("seller") or {}).get("name") != MARKETS[market][0]
             or _prices(info) != prices or _text(info, ".price-row .promo") != promo
             or promo not in ("", "sepette") or not info.select_one(".stock.ok")):
         return None
@@ -93,9 +97,13 @@ def detail(html, card, path, url):
         return None
     sale, was, pct = prices
     image = next(iter(obj.get("image") or []), "")
+    match = re.fullmatch(MARKETS[market][1], url)
+    if not match:
+        return None
+    prefix = "lcw" if market == "lcwaikiki_tr" else "combup"
     return category.strip(), ScrapedProduct(
-        product_id=("lcw-cart:" if promo else "lcw-offer:") + url.rsplit("-o-", 1)[1],
-        storefront="lcwaikiki_tr", name=name[:200], brand=_text(info, ".p-brand"), url=url,
+        product_id=prefix + ("-cart:" if promo else "-offer:") + match[1],
+        storefront=market, name=name[:200], brand=_text(info, ".p-brand"), url=url,
         image_url=image if image.startswith("https://img-lcwaikiki.mncdn.com/") else None,
         price=sale, original_price=was, discount_pct=pct, currency="TRY",
     )
@@ -111,24 +119,24 @@ async def _read(page, path, selector):
     return await page.content()
 
 
-async def scrape(*, dry_run):
+async def scrape(*, dry_run, market="lcwaikiki_tr"):
     verified = {}
     async with async_playwright() as playwright:
         browser = await playwright.chromium.launch(headless=True)
         try:
             page = await browser.new_page()
-            html = await _read(page, LISTING, ".ind-deal-link")
-            cards, expiry = listing(html, datetime.now(TR))
+            html = await _read(page, "/indirim-gercek-mi/" + market.removesuffix("_tr"), ".ind-deal-link")
+            cards, expiry = listing(html, datetime.now(TR), market)
             for pid, card in cards.items():
                 if not card[1] or card[2] not in ("", "sepette"):
                     continue
                 html = await _read(page, "/indirim-gercek-mi/u/" + pid, ".ind-price")
-                target = history(html, pid, card)
+                target = history(html, pid, card, market)
                 if not target:
                     continue
                 path, url = target
                 html = await _read(page, path, ".info .price-row")
-                result = detail(html, card, path, url)
+                result = detail(html, card, path, url, market)
                 if result:
                     verified[url] = result
         finally:
@@ -137,12 +145,12 @@ async def scrape(*, dry_run):
         raise ValueError("No qualifying Combup offers could be verified")
     categories = {label for label, _ in verified.values()}
     if not dry_run:
-        ids = {name: db.upsert_category("lcwaikiki_tr", name, slugify(name), name, 0, None)
+        ids = {name: db.upsert_category(market, name, slugify(name), name, 0, None)
                for name in categories}
         for label, product in verified.values():
             product.category_id = ids[label]
         products = [p for _, p in verified.values()]
-        db.upsert_products(products, snapshot_store="lcwaikiki_tr",
+        db.upsert_products(products, snapshot_store=market,
                            expirations={p.product_id: expiry for p in products})
     return {"items": len(cards), "products": len(verified), "categories": len(categories),
             "source": "Combup", "dry_run": dry_run}

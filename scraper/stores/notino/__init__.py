@@ -45,28 +45,10 @@ def parse(rows):
 
 
 async def fetch(client, day, dry_run):
-    run_id = db.get_setting("notino:run:" + day)
-    if not run_id:
-        # Reserve before POST. A network timeout may still have started a billed run.
-        if dry_run or not db.reserve_once("notino:reserved:" + day):
-            raise RuntimeError("No Notino run available for today")
-        response = await client.post(ACTOR + "/runs", params={"maxTotalChargeUsd": CAP, "timeout": 150},
-                                     json={"startUrls": [{"url": BASE + "profumi-scontati/"}],
-                                           "maxItems": LIMIT, "includeDetails": True})
-        response.raise_for_status()
-        run_id = response.json()["data"]["id"]
-        db.set_setting("notino:run:" + day, run_id)
-    for _ in range(3):
-        response = await client.get(f"actor-runs/{run_id}", params={"waitForFinish": 55})
-        response.raise_for_status()
-        run = response.json()["data"]
-        if run["status"] not in ("READY", "RUNNING"):
-            break
-    if run["status"] != "SUCCEEDED":
-        raise RuntimeError("Notino collection did not succeed")
-    response = await client.get(f"datasets/{run['defaultDatasetId']}/items", params={"limit": LIMIT})
-    response.raise_for_status()
-    rows = response.json()
+    from .._http.apify import daily_rows
+    payload = {"startUrls": [{"url": BASE + "profumi-scontati/"}],
+               "maxItems": LIMIT, "includeDetails": True}
+    rows = await daily_rows(client, day, dry_run, "notino", ACTOR, CAP, payload, LIMIT)
     if not isinstance(rows, list) or not any(
         row.get("currency") == "EUR" and (row.get("url") or "").startswith(BASE)
         and row.get("originalPriceType") in ("Recommended", "HistoricalMax")

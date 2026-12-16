@@ -40,6 +40,9 @@ def test_secondary_offer_retains_matching_market_product_seller_and_regular_pric
 
 
 def test_current_catalogue_without_qualifying_discount_remains_readable(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+    from scraper.stores.lcwaikiki import combup
+    monkeypatch.setattr(combup, "scrape", AsyncMock(return_value={"products": 0}))
     monkeypatch.setattr(config, "MIN_DISCOUNT_PCT", 35)
     monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "test.sqlite3"))
     db.init_db()
@@ -84,6 +87,9 @@ def test_incomplete_supplier_response_retries_once_without_erasing_offers(tmp_pa
 
     monkeypatch.setattr(indirim.httpx, "AsyncClient", lambda **kwargs: real_client(
         transport=httpx.MockTransport(lambda request: httpx.Response(200, text=incomplete)), **kwargs))
-    with pytest.raises(KeyError):
+    from scraper.stores.lcwaikiki import combup
+    fallback = AsyncMock(side_effect=ValueError("secondary source unavailable"))
+    monkeypatch.setattr(combup, "scrape", fallback)
+    with pytest.raises(ValueError, match="secondary source unavailable"):
         asyncio.run(store.scrape(sf.code, max_pages_per_category=1, concurrency=1))
     assert len(db.top_discounts(sf.code)) == 1

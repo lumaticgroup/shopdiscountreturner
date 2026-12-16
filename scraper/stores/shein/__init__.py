@@ -11,6 +11,8 @@ import logging
 import random
 import time
 
+import httpx
+
 import db
 from scraper.base import Storefront, StoreScraper
 from scraper.categories import is_outlet_category, persist_tree
@@ -27,6 +29,13 @@ logger = logging.getLogger("scraper.shein")
 # the session straight into /risk/action/limit. Categories are where Shein's
 # scoring bites, so give each transition a human-scale gap.
 _CATEGORY_DELAY_RANGE = (8.0, 15.0)
+
+
+async def turkey_suspended():
+    async with httpx.AsyncClient(timeout=15) as client:
+        response = await client.get("https://tr.shein.com/cart")
+        response.raise_for_status()
+        return "geçici olarak durdurulmuştur" in response.text
 
 
 class SheinStore(StoreScraper):
@@ -55,6 +64,10 @@ class SheinStore(StoreScraper):
 
         if max_pages_per_category < 1:
             return {"categories": 0, "products": 0, "dry_run": dry_run}
+        if sf.code == "shein_tr" and await turkey_suspended():
+            if not dry_run:
+                db.upsert_products([], snapshot_store=sf.code, expirations={})
+            return {"categories": 0, "products": 0, "error": "sales_suspended", "dry_run": dry_run}
         all_products = {}
         challenged = False
         listings: list = []

@@ -1,7 +1,7 @@
 """Koton Turkey product cards expose SKU-level stock and unconditional prices."""
 
 import json
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
@@ -12,12 +12,13 @@ from .._http import HTTPListingStore, HTTPStorefront, ListingPage, absolute_url,
 class KotonStore(HTTPListingStore):
     code = "koton"
     display_name = "Koton"
+    _departments = (("Kadın", "/kadin-giyim/"), ("Erkek", "/erkek-giyim/"),
+                    ("Kız Çocuk", "/cocuk-kiz-cocuk/"), ("Erkek Çocuk", "/cocuk-erkek-cocuk/"),
+                    ("Kız Bebek", "/bebek-kiz-bebek/"), ("Erkek Bebek", "/bebek-erkek-bebek/"))
     _market = HTTPStorefront(
         code="koton_tr", display_name="Koton Turkey", store_code=code, currency="TRY",
         base_url="https://www.koton.com",
-        listings=(("Kadın", "/kadin-giyim/"), ("Erkek", "/erkek-giyim/"),
-                  ("Kız Çocuk", "/cocuk-kiz-cocuk/"), ("Erkek Çocuk", "/cocuk-erkek-cocuk/"),
-                  ("Kız Bebek", "/bebek-kiz-bebek/"), ("Erkek Bebek", "/bebek-erkek-bebek/")),
+        listings=_departments + tuple((name, path + "?sorter=price") for name, path in _departments),
     )
 
     @property
@@ -66,6 +67,12 @@ class KotonStore(HTTPListingStore):
         next_url = urljoin(url, next_link["href"]) if next_link else None
         if next_url and urlsplit(next_url).path != urlsplit(url).path:
             next_url = None
+        # Koton drops the sort order from its next link. Sample two low-price
+        # pages per department in addition to the regular recommendations.
+        query = parse_qs(urlsplit(url).query)
+        if next_url and query.get("sorter") == ["price"]:
+            page = parse_qs(urlsplit(next_url).query).get("page")
+            next_url = url.split("?")[0] + "?sorter=price&page=2" if page == ["2"] else None
         return ListingPage(products, raw_ids, next_url, categories)
 
 
